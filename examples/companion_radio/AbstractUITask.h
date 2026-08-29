@@ -37,6 +37,28 @@ public:
   void setHasConnection(bool connected) { _connected = connected; }
   bool hasConnection() const { return _connected; }
   uint16_t getBattMilliVolts() const { return _board->getBattMilliVolts(); }
+
+  // Smoothed battery voltage, for anything that displays a level or a percentage.
+  // Sampling straight off the ADC at render time made the reading jump with every
+  // TX burst, and each raw read blocks ~10ms waiting on the ADC reference.
+  uint16_t getBattMilliVoltsAvg() const {
+    return _batt_mv != 0 ? _batt_mv : _board->getBattMilliVolts();
+  }
+
+  // Call once per loop(); re-reads on a timer and folds the sample into the average.
+  void sampleBattery(unsigned long interval_ms = 5000) {
+    if (_batt_mv != 0 && millis() < _batt_next_sample) return;
+    _batt_next_sample = millis() + interval_ms;
+    uint16_t raw = _board->getBattMilliVolts();
+    if (raw < 1000) return;   // failed/implausible read — keep the last average
+    // Seed on the first sample, then a 1/4-weight EMA (~20s to settle at 5s spacing),
+    // which caps how far one TX-time sample can drag the displayed level.
+    _batt_mv = (_batt_mv == 0) ? raw : (uint16_t)(((uint32_t)_batt_mv * 3 + raw) / 4);
+  }
+
+  uint16_t _batt_mv = 0;                // smoothed battery millivolts (0 = no sample yet)
+  unsigned long _batt_next_sample = 0;
+
   bool isSerialEnabled() const { return _serial->isEnabled(); }
   void enableSerial() { _serial->enable(); }
   void disableSerial() { _serial->disable(); }

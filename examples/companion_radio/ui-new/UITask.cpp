@@ -132,13 +132,21 @@ static void savePresetsToFile() {
   }
 }
 
-// LiPo discharge curve (1S, resting voltage -> % capacity). The old linear 3.0-4.2V
-// map read optimistic through the flat mid-range and fell off a cliff below 3.7V.
+// LiPo discharge curve (1S) -> % capacity remaining.
+//
+// These are LOADED terminal voltages, not resting/OCV ones. The node is always
+// drawing current when it samples (radio idle+GPS+OLED, with TX bursts on top),
+// so the cell reads below its resting voltage; feeding a loaded reading into an
+// OCV table under-reports state of charge badly through the mid-range plateau.
+// Empty is 3.0V — a 1S cell still holds a few percent at 3.4V, where the old
+// table already read zero.
 static int lipoBattPercent(uint16_t mv) {
   static const struct { uint16_t mv; uint8_t pct; } curve[] = {
-    {4200,100},{4150,95},{4110,90},{4080,85},{4020,80},{3980,75},{3950,70},
-    {3910,65},{3870,60},{3850,55},{3840,50},{3820,45},{3800,40},{3790,35},
-    {3770,30},{3750,25},{3730,20},{3710,15},{3690,10},{3610,5},{3400,0}
+    {4200,100},{4160,97},{4120,94},{4080,90},{4040,86},{4000,82},
+    {3960,77},{3920,72},{3880,67},{3850,62},{3820,57},{3800,52},
+    {3780,47},{3760,42},{3740,37},{3720,32},{3700,28},{3680,24},
+    {3660,20},{3640,17},{3610,14},{3580,11},{3550,9},{3500,7},
+    {3450,5},{3400,4},{3300,2},{3200,1},{3000,0}
   };
   const int n = sizeof(curve) / sizeof(curve[0]);
   if (mv >= curve[0].mv) return 100;
@@ -747,7 +755,7 @@ class HomeScreen : public UIScreen {
 
     // 1. Vertical battery
     int batt_x_before = right_x;
-    right_x = renderVerticalBattery(display, right_x, _task->getBattMilliVolts());
+    right_x = renderVerticalBattery(display, right_x, _task->getBattMilliVoltsAvg());
     right_tmp[rc++] = {SB_BATTERY, right_x, batt_x_before - right_x};
 
     // 2. Mute icon (8x8, shown when buzzer is quiet)
@@ -1534,7 +1542,7 @@ public:
 
       // Row 3: Battery voltage and percentage
       {
-        uint16_t mv = _task->getBattMilliVolts();
+        uint16_t mv = _task->getBattMilliVoltsAvg();
         float volts = (float)mv / 1000.0f;
         int pct = lipoBattPercent(mv);   // LiPo curve, not a linear map
         snprintf(tmp, sizeof(tmp), "Batt: %.2fV %d%%", volts, pct);
@@ -7057,6 +7065,7 @@ void UITask::loop() {
 #if defined(NRF52_PLATFORM)
   NRF_WDT->RR[0] = WDT_RR_RR_Reload;   // feed the watchdog (started in begin())
 #endif
+  sampleBattery();
   char c = 0;
 #if UI_HAS_JOYSTICK
   int ev = user_btn.check();
