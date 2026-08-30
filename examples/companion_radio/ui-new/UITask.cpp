@@ -255,19 +255,28 @@ public:
 
   int render(DisplayDriver& display) override {
     // meshcore logo
-    display.setColor(DisplayDriver::BLUE);
+    display.setColor(UIColor::corp_blue);
     int logoWidth = 128;
     display.drawXbm((display.width() - logoWidth) / 2, 3, meshcore_logo, logoWidth, 13);
 
-    // version info
-    display.setColor(DisplayDriver::LIGHT);
-    display.setTextSize(2);
-    display.drawTextCentered(display.width()/2, 22, _version_info);
-
+    // meshcore website
+    const char* website = "https://meshcore.io";
+    display.setColor(UIColor::primary_txt);
     display.setTextSize(1);
-    display.drawTextCentered(display.width()/2, 42, FIRMWARE_BUILD_DATE);
+    uint16_t websiteWidth = display.getTextWidth(website);
+    display.setCursor((display.width() - websiteWidth) / 2, 22);
+    display.print(website);
 
-    display.setColor(DisplayDriver::YELLOW);
+    // version info
+    display.setColor(UIColor::primary_txt);
+    display.setTextSize(1);
+    display.drawTextCentered(display.width()/2, 35, _version_info);
+
+    display.setColor(UIColor::secondary_txt);
+    display.setTextSize(1);
+    display.drawTextCentered(display.width()/2, 48, FIRMWARE_BUILD_DATE);
+
+    display.setColor(UIColor::title_txt);
     display.drawTextCentered(display.width()/2, 54, "custom digitaino fw");
 
     return 1000;
@@ -708,7 +717,7 @@ class HomeScreen : public UIScreen {
       char vbuf[8];
       float volts = (float)batteryMilliVolts / 1000.0f;
       snprintf(vbuf, sizeof(vbuf), "%.2fV", volts);
-      display.setColor(DisplayDriver::GREEN);
+      display.setColor(UIColor::primary_txt);
       display.setTextSize(1);
       int tw = (int)strlen(vbuf) * 6;
       int textX = right_edge - tw;
@@ -724,7 +733,7 @@ class HomeScreen : public UIScreen {
     int bx = right_edge - bw;
     int by = 2;  // top of body
 
-    display.setColor(DisplayDriver::GREEN);
+    display.setColor(UIColor::primary_txt);
     // Cap (centered on top, 3px wide x 1px)
     display.fillRect(bx + 1, by - 1, 3, 1);
     // Body outline
@@ -747,7 +756,7 @@ class HomeScreen : public UIScreen {
     _sb_count = 0;
     SBSlot right_tmp[3]; uint8_t rc = 0;
 
-    display.setColor(DisplayDriver::GREEN);
+    display.setColor(UIColor::primary_txt);
     display.setTextSize(1);
 
     // === RIGHT ZONE (packed from right edge) ===
@@ -762,7 +771,7 @@ class HomeScreen : public UIScreen {
 #ifdef PIN_BUZZER
     if (_task->isBuzzerQuiet()) {
       right_x -= 8;
-      display.setColor(DisplayDriver::RED);
+      display.setColor(UIColor::warning_txt);
       display.drawXbm(right_x, 3, muted_icon, 8, 8);
       right_tmp[rc++] = {SB_MUTE, right_x, 8};
       right_x -= 2;
@@ -824,7 +833,7 @@ class HomeScreen : public UIScreen {
         right_x -= bars_w;
         int bars_x = right_x;
         if (tx_blink_on) {
-          display.setColor(tx_recent ? DisplayDriver::GREEN : DisplayDriver::LIGHT);
+          display.setColor(tx_recent ? UIColor::primary_txt : UIColor::secondary_txt);
           display.fillRect(bars_x + 2, bars_y, 1, 1);
           display.fillRect(bars_x + 1, bars_y + 1, 3, 1);
           display.fillRect(bars_x, bars_y + 2, 5, 1);
@@ -841,21 +850,21 @@ class HomeScreen : public UIScreen {
             int bx = bars_x + b * 3;
             int by = bars_y + (10 - bh);
             if (b < tx_bars) {
-              display.setColor(DisplayDriver::GREEN);
+              display.setColor(UIColor::primary_txt);
               display.fillRect(bx, by, 2, bh);
             } else {
-              display.setColor(DisplayDriver::GREEN);
+              display.setColor(UIColor::primary_txt);
               display.fillRect(bx, bars_y + 9, 2, 1);
             }
           }
         } else if (entry.tx_failed) {
           // TX ping failed — draw "X"
-          display.setColor(DisplayDriver::RED);
+          display.setColor(UIColor::warning_txt);
           display.setCursor(bars_x + 3, bars_y + 3);
           display.print("X");
         } else {
           // TX ping pending — draw "?"
-          display.setColor(DisplayDriver::LIGHT);
+          display.setColor(UIColor::secondary_txt);
           display.setCursor(bars_x + 3, bars_y + 3);
           display.print("?");
         }
@@ -874,7 +883,7 @@ class HomeScreen : public UIScreen {
         right_x -= bars_w;
         bars_x = right_x;
         if (rx_blink_on) {
-          display.setColor(rx_recent ? DisplayDriver::GREEN : DisplayDriver::LIGHT);
+          display.setColor(rx_recent ? UIColor::primary_txt : UIColor::secondary_txt);
           display.fillRect(bars_x, bars_y, 5, 1);
           display.fillRect(bars_x + 1, bars_y + 1, 3, 1);
           display.fillRect(bars_x + 2, bars_y + 2, 1, 1);
@@ -884,10 +893,10 @@ class HomeScreen : public UIScreen {
           int bx = bars_x + b * 3;
           int by = bars_y + (10 - bh);
           if (b < rx_bars) {
-            display.setColor(DisplayDriver::GREEN);
+            display.setColor(UIColor::primary_txt);
             display.fillRect(bx, by, 2, bh);
           } else {
-            display.setColor(DisplayDriver::GREEN);
+            display.setColor(UIColor::primary_txt);
             display.fillRect(bx, bars_y + 9, 2, 1);
           }
         }
@@ -897,7 +906,7 @@ class HomeScreen : public UIScreen {
         char hex_id[4];
         snprintf(hex_id, sizeof(hex_id), "%02X", entry.id);
         right_x -= 12;
-        display.setColor(DisplayDriver::LIGHT);
+        display.setColor(UIColor::secondary_txt);
         display.setCursor(right_x, 3);
         display.print(hex_id);
 
@@ -916,7 +925,7 @@ class HomeScreen : public UIScreen {
         right_x -= bars_w;
         int bars_x = right_x;
         if (rx_blink_on) {
-          display.setColor(rx_recent ? DisplayDriver::GREEN : DisplayDriver::LIGHT);
+          display.setColor(rx_recent ? UIColor::primary_txt : UIColor::secondary_txt);
           display.fillRect(bars_x, bars_y, 5, 1);
           display.fillRect(bars_x + 1, bars_y + 1, 3, 1);
           display.fillRect(bars_x + 2, bars_y + 2, 1, 1);
@@ -926,10 +935,10 @@ class HomeScreen : public UIScreen {
           int bx = bars_x + b * 3;
           int by = bars_y + (10 - bh);
           if (b < rx_bars) {
-            display.setColor(DisplayDriver::GREEN);
+            display.setColor(UIColor::primary_txt);
             display.fillRect(bx, by, 2, bh);
           } else {
-            display.setColor(DisplayDriver::GREEN);
+            display.setColor(UIColor::primary_txt);
             display.fillRect(bx, bars_y + 9, 2, 1);
           }
         }
@@ -939,14 +948,14 @@ class HomeScreen : public UIScreen {
         char hex_id[4];
         snprintf(hex_id, sizeof(hex_id), "%02X", _task->_last_rx_id);
         right_x -= 12;
-        display.setColor(DisplayDriver::LIGHT);
+        display.setColor(UIColor::secondary_txt);
         display.setCursor(right_x, 3);
         display.print(hex_id);
       } else {
         // No signal data — draw empty bar stubs with horizontal dash
         right_x -= 11;
         int bars_x_start = right_x;
-        display.setColor(DisplayDriver::LIGHT);
+        display.setColor(UIColor::secondary_txt);
         // Bar stubs at base (2px wide each, spaced 3px apart)
         for (int b = 0; b < 4; b++) {
           display.fillRect(bars_x_start + b * 3, bars_y + 9, 2, 1);
@@ -978,7 +987,7 @@ class HomeScreen : public UIScreen {
         int hours = (t / 3600) % 24;
         char clk[6];
         snprintf(clk, sizeof(clk), "%02d:%02d", hours, mins);
-        display.setColor(DisplayDriver::GREEN);
+        display.setColor(UIColor::primary_txt);
         display.setCursor(left_x, 3);
         display.print(clk);
         left_x += 5 * 6;  // 5 chars * 6px
@@ -992,7 +1001,7 @@ class HomeScreen : public UIScreen {
       bool gps_on = _task->getGPSState();
       int gps_x = left_x;
       if (gps_on) {
-        display.setColor(DisplayDriver::LIGHT);
+        display.setColor(UIColor::secondary_txt);
         display.drawXbm(left_x, 3, sat_icon, 8, 8);
         left_x += 9;
         LocationProvider* nmea = sensors.getLocationProvider();
@@ -1006,7 +1015,7 @@ class HomeScreen : public UIScreen {
         display.print(gps_num);
         left_x += (int)strlen(gps_num) * 6;
       } else {
-        display.setColor(DisplayDriver::LIGHT);
+        display.setColor(UIColor::secondary_txt);
         display.drawXbm(left_x, 3, gps_off_icon, 8, 8);
         left_x += 9;
       }
@@ -1021,7 +1030,7 @@ class HomeScreen : public UIScreen {
       if (left_x + 7 <= left_max) {
         int env_x = left_x;
         if (msg_count > 0) {
-          display.setColor(DisplayDriver::YELLOW);
+          display.setColor(UIColor::title_txt);
           display.drawXbm(left_x, 5, envelope_icon, 7, 5);
           left_x += 8;
           char cnt[6];
@@ -1032,7 +1041,7 @@ class HomeScreen : public UIScreen {
             left_x += (int)strlen(cnt) * 6;
           }
         } else {
-          display.setColor(DisplayDriver::LIGHT);
+          display.setColor(UIColor::secondary_txt);
           display.drawXbm(left_x, 5, envelope_read_icon, 7, 5);
           left_x += 8;
         }
@@ -1045,7 +1054,7 @@ class HomeScreen : public UIScreen {
     if (_task->isAppSyncingSignals()) {
       if (left_x > 0) left_x += 2;
       if (left_x + 5 <= left_max) {
-        display.setColor(DisplayDriver::LIGHT);
+        display.setColor(UIColor::secondary_txt);
         display.fillRect(left_x,     3, 5, 1);   // phone top
         display.fillRect(left_x,    10, 5, 1);   // phone bottom
         display.fillRect(left_x,     3, 1, 8);   // phone left edge
@@ -1073,7 +1082,7 @@ class HomeScreen : public UIScreen {
           if (left_x > 0) left_x += 2;
           if (left_x + sw <= left_max) {
             int spd_x = left_x;
-            display.setColor(DisplayDriver::GREEN);
+            display.setColor(UIColor::primary_txt);
             display.setCursor(left_x, 3);
             display.print(spd);
             left_x += sw;
@@ -1088,7 +1097,7 @@ class HomeScreen : public UIScreen {
     if (_sb_active && _sb_count > 0) {
       if (_sb_sel >= _sb_count) _sb_sel = _sb_count - 1;
       if (_sb_sel >= 0 && _sb_sel < _sb_count) {
-        display.setColor(DisplayDriver::LIGHT);
+        display.setColor(UIColor::secondary_txt);
         display.fillRect(_sb_slots[_sb_sel].x, 13, _sb_slots[_sb_sel].w, 1);
         _needs_fast_refresh = true;
       }
@@ -1100,7 +1109,7 @@ class HomeScreen : public UIScreen {
   bool sensors_scroll = false;
   int sensors_scroll_offset = 0;
   int next_sensors_refresh = 0;
-  
+
   void refresh_sensors() {
     if (millis() > next_sensors_refresh) {
       sensors_lpp.reset();
@@ -1227,7 +1236,7 @@ class HomeScreen : public UIScreen {
       case SG_GPS:     snprintf(buf, len, "GPS [%s]", _task->getGPSState() ? "ON" : "OFF"); break;
       case SG_MOTION:  { const char* mm[] = {"Off", "Auto", "Bike", "Drive"};
                          snprintf(buf, len, "Motion [%s]", mm[_motion_mode_setting & 0x03]); } break;
-      case SG_BLE:     snprintf(buf, len, "Bluetooth [%s]", _task->isSerialEnabled() ? "ON" : "OFF"); break;
+      case SG_BLE:     snprintf(buf, len, "Bluetooth [%s]", _task->isBluetoothEnabled() ? "ON" : "OFF"); break;
       case SG_AUTOTX:  snprintf(buf, len, "Auto TX [%s]", _auto_tx_check ? "ON" : "OFF"); break;
       case SG_NAME:    snprintf(buf, len, "%s", _node_prefs->node_name); break;
       case SG_VER:     snprintf(buf, len, "v%s", FIRMWARE_VERSION); break;
@@ -1469,17 +1478,19 @@ public:
   }
 
   int render(DisplayDriver& display) override {
+    display.setColor(UIColor::title_bkg);
+    display.fillRect(0, 0, display.width(), 12);
     char tmp[80];
     _needs_fast_refresh = false;
     display.setTextSize(1);
-    display.setColor(DisplayDriver::GREEN);
+    display.setColor(UIColor::primary_txt);
 
     // === TOP BAR (always visible) ===
     renderStatusBar(display);
 
     if (_launcher_active) {
       // === QUICK-JUMP LAUNCHER ===
-      display.setColor(DisplayDriver::YELLOW);
+      display.setColor(UIColor::title_txt);
       display.drawTextCentered(display.width() / 2, TOP_BAR_H, "-- Go to --");
       const int total = HomePage::Count;
       if (_launcher_sel >= total) _launcher_sel = total - 1;
@@ -1491,7 +1502,7 @@ public:
       int y = TOP_BAR_H + 12;
       for (int i = scroll; i < scroll + visible && i < total; i++, y += 12) {
         bool selected = (i == _launcher_sel);
-        display.setColor(selected ? DisplayDriver::YELLOW : DisplayDriver::LIGHT);
+        display.setColor(selected ? UIColor::title_txt : UIColor::secondary_txt);
         if (selected) { display.setCursor(0, y); display.print(">"); }
         display.drawTextEllipsized(10, y, display.width() - 10, pageTitle((uint8_t)i));
       }
@@ -1504,7 +1515,7 @@ public:
       int cx = display.width() / 2;
 
       // Row 1: Node name (the only place the name is shown)
-      display.setColor(DisplayDriver::YELLOW);
+      display.setColor(UIColor::title_txt);
       display.drawTextCentered(cx, TOP_BAR_H + 0, _node_prefs->node_name);
 
       // Row 2: Full date and time
@@ -1532,10 +1543,10 @@ public:
           }
           int day = (int)d + 1;
           snprintf(tmp, sizeof(tmp), "%02d-%s-%d %02d:%02d", day, mnames[month], year, hours, mins);
-          display.setColor(DisplayDriver::LIGHT);
+          display.setColor(UIColor::secondary_txt);
           display.drawTextCentered(cx, TOP_BAR_H + 10, tmp);
         } else {
-          display.setColor(DisplayDriver::LIGHT);
+          display.setColor(UIColor::secondary_txt);
           display.drawTextCentered(cx, TOP_BAR_H + 10, "No time set");
         }
       }
@@ -1546,7 +1557,7 @@ public:
         float volts = (float)mv / 1000.0f;
         int pct = lipoBattPercent(mv);   // LiPo curve, not a linear map
         snprintf(tmp, sizeof(tmp), "Batt: %.2fV %d%%", volts, pct);
-        display.setColor(DisplayDriver::GREEN);
+        display.setColor(UIColor::primary_txt);
         display.drawTextCentered(cx, TOP_BAR_H + 20, tmp);
       }
 
@@ -1573,7 +1584,7 @@ public:
 #else
         snprintf(line, sizeof(line), "Msg:%d", mc);
 #endif
-        display.setColor(DisplayDriver::LIGHT);
+        display.setColor(UIColor::secondary_txt);
         display.drawTextCentered(cx, TOP_BAR_H + 30, line);
       }
 
@@ -1582,26 +1593,26 @@ public:
       {
         IPAddress ip = WiFi.localIP();
         snprintf(tmp, sizeof(tmp), "IP:%d.%d.%d.%d", ip[0], ip[1], ip[2], ip[3]);
-        display.setColor(DisplayDriver::LIGHT);
+        display.setColor(UIColor::secondary_txt);
         display.drawTextCentered(cx, TOP_BAR_H + 40, tmp);
       }
 #else
       if (_task->hasConnection()) {
-        display.setColor(DisplayDriver::GREEN);
+        display.setColor(UIColor::primary_txt);
         display.drawTextCentered(cx, TOP_BAR_H + 40, "BT: Connected");
       } else if (the_mesh.getBLEPin() != 0) {
-        display.setColor(DisplayDriver::RED);
+        display.setColor(UIColor::warning_txt);
         snprintf(tmp, sizeof(tmp), "Pin: %d", the_mesh.getBLEPin());
         display.drawTextCentered(cx, TOP_BAR_H + 40, tmp);
       } else {
-        display.setColor(DisplayDriver::LIGHT);
+        display.setColor(UIColor::secondary_txt);
         display.drawTextCentered(cx, TOP_BAR_H + 40, "BT: Waiting...");
       }
 #endif
 
       // Page number at bottom-right corner
       snprintf(tmp, sizeof(tmp), "%d/%d", _page + 1, (int)HomePage::Count);
-      display.setColor(DisplayDriver::LIGHT);
+      display.setColor(UIColor::secondary_txt);
       display.setCursor(display.width() - (int)strlen(tmp) * 6, 56);
       display.print(tmp);
 
@@ -1657,25 +1668,25 @@ public:
       }
 
       // Page title (centered, with arrows)
-      display.setColor(DisplayDriver::YELLOW);
+      display.setColor(UIColor::title_txt);
       display.setTextSize(2);
       display.drawTextCentered(display.width() / 2, 24, page_title);
 
       // Arrow indicators
       display.setTextSize(1);
-      display.setColor(DisplayDriver::GREEN);
+      display.setColor(UIColor::primary_txt);
       display.setCursor(4, 28);
       display.print("<");
       display.setCursor(display.width() - 10, 28);
       display.print(">");
 
       // Summary line
-      display.setColor(DisplayDriver::LIGHT);
+      display.setColor(UIColor::secondary_txt);
       display.drawTextCentered(display.width() / 2, 46, page_summary);
 
       // Page number
       snprintf(tmp, sizeof(tmp), "%d/%d", _page + 1, (int)HomePage::Count);
-      display.setColor(DisplayDriver::LIGHT);
+      display.setColor(UIColor::secondary_txt);
       display.drawTextCentered(display.width() / 2, 56, tmp);
 
       return 5000;
@@ -1942,7 +1953,7 @@ public:
         if (_msg_detail_scroll > max_scroll) _msg_detail_scroll = max_scroll;
 
         // Header
-        display.setColor(DisplayDriver::YELLOW);
+        display.setColor(UIColor::title_txt);
         display.drawTextCentered(display.width() / 2, TOP_BAR_H, "-- Msg Detail --");
 
         // Clamp path selection to valid range
@@ -1984,7 +1995,7 @@ public:
             // Find the colon to print prefix
             const char* colon = strchr(text, ':');
             int prefix_len = colon ? (int)(colon - text + 1) : 0;
-            display.setColor(DisplayDriver::LIGHT);
+            display.setColor(UIColor::secondary_txt);
             display.setCursor(0, y);
             char prefix[12];
             if (prefix_len > 0 && prefix_len < (int)sizeof(prefix)) {
@@ -2051,13 +2062,13 @@ public:
                 int draw_x = prefix_w + content_x - scroll_x;
                 if (draw_x >= prefix_w && draw_x + hw <= max_x) {
                   if (rpt_idx == _path_sel) {
-                    display.setColor(DisplayDriver::YELLOW);
+                    display.setColor(UIColor::title_txt);
                     display.fillRect(draw_x, y, hw + 1, 10);
-                    display.setColor(DisplayDriver::DARK);
+                    display.setColor(UIColor::window_bkg);
                     display.setCursor(draw_x, y);
                     display.print(hex);
                   } else {
-                    display.setColor(DisplayDriver::LIGHT);
+                    display.setColor(UIColor::secondary_txt);
                     display.setCursor(draw_x, y);
                     display.print(hex);
                   }
@@ -2070,7 +2081,7 @@ public:
                 int sw = display.getTextWidth(sep);
                 int draw_x = prefix_w + content_x - scroll_x;
                 if (draw_x >= prefix_w && draw_x + sw <= max_x) {
-                  display.setColor(DisplayDriver::LIGHT);
+                  display.setColor(UIColor::secondary_txt);
                   display.setCursor(draw_x, y);
                   display.print(sep);
                 }
@@ -2080,11 +2091,11 @@ public:
             }
           } else {
             if (i < separator_idx) {
-              display.setColor(entry.is_sent ? DisplayDriver::YELLOW : DisplayDriver::GREEN);
+              display.setColor(entry.is_sent ? UIColor::title_txt : UIColor::primary_txt);
             } else if (i >= reply_start_idx) {
-              display.setColor(DisplayDriver::GREEN);
+              display.setColor(UIColor::primary_txt);
             } else {
-              display.setColor(DisplayDriver::LIGHT);
+              display.setColor(UIColor::secondary_txt);
             }
             display.drawTextEllipsized(0, y, display.width(), detail_items[i]);
           }
@@ -2098,7 +2109,7 @@ public:
         // Clear UI unread counter when viewing messages
         if (filtered_total > 0) _task->clearUnread();
 
-        display.setColor(DisplayDriver::YELLOW);
+        display.setColor(UIColor::title_txt);
         char hdr[40];
         // Show filter name in header
         if (_msg_filter == 0) {
@@ -2146,7 +2157,7 @@ public:
           int y = TOP_BAR_H + 10;
           for (int v = scroll_top; v < scroll_top + visible && v < total_items; v++, y += 10) {
             bool is_sel = (v == (int)_msg_compose_sel);
-            display.setColor(is_sel ? DisplayDriver::YELLOW : DisplayDriver::LIGHT);
+            display.setColor(is_sel ? UIColor::title_txt : UIColor::secondary_txt);
             if (is_sel) {
               display.setCursor(0, y);
               display.print(">");
@@ -2160,10 +2171,10 @@ public:
             display.drawTextEllipsized(8, y, display.width() - 8, label);
           }
         } else if (filtered_total == 0) {
-          display.setColor(DisplayDriver::LIGHT);
+          display.setColor(UIColor::secondary_txt);
           display.drawTextCentered(display.width() / 2, TOP_BAR_H + 24, "No messages yet");
           // Hint: compose is below
-          display.setColor(DisplayDriver::LIGHT);
+          display.setColor(UIColor::secondary_txt);
           display.drawTextCentered(display.width() / 2, 57, "...");
         } else if (_msg_filter > 0) {
           // === Multi-line rendering for filtered views ===
@@ -2285,8 +2296,8 @@ public:
               msg_lines += (remaining + cont_chars - 1) / cont_chars;
             }
             bool is_sel = (v == (int)_msg_sel);
-            display.setColor(is_sel ? DisplayDriver::YELLOW :
-                             (entry.is_sent ? DisplayDriver::YELLOW : DisplayDriver::GREEN));
+            display.setColor(is_sel ? UIColor::title_txt :
+                             (entry.is_sent ? UIColor::title_txt : UIColor::primary_txt));
             // Render each sub-line of this message
             int char_pos = 0;
             for (int sl = 0; sl < msg_lines && lines_drawn < display_lines; sl++) {
@@ -2321,7 +2332,7 @@ public:
           }
           // Hint: compose is below when on last message
           if (_msg_sel >= filtered_total - 1) {
-            display.setColor(DisplayDriver::LIGHT);
+            display.setColor(UIColor::secondary_txt);
             display.drawTextCentered(display.width() / 2, 57, "...");
           }
         } else if (_msg_target_menu) {
@@ -2329,7 +2340,7 @@ public:
           int y = TOP_BAR_H + 16;
           const char* opts[2] = { "[Channel...]", "[DM...]" };
           for (int i = 0; i < 2; i++, y += 14) {
-            display.setColor(i == _msg_target_sel ? DisplayDriver::YELLOW : DisplayDriver::LIGHT);
+            display.setColor(i == _msg_target_sel ? UIColor::title_txt : UIColor::secondary_txt);
             if (i == _msg_target_sel) {
               display.setCursor(0, y);
               display.print(">");
@@ -2359,7 +2370,7 @@ public:
             if (log_idx < 0) break;
             int buf_idx = (_task->_msg_log_next - 1 - log_idx + MSG_LOG_SIZE) % MSG_LOG_SIZE;
             auto& entry = _task->_msg_log[buf_idx];
-            display.setColor(entry.is_sent ? DisplayDriver::YELLOW : DisplayDriver::GREEN);
+            display.setColor(entry.is_sent ? UIColor::title_txt : UIColor::primary_txt);
             if (v == _msg_sel) {
               display.setCursor(0, y);
               display.print(">");
@@ -2410,13 +2421,13 @@ public:
           }
           // Hint: compose is below when on last message
           if (_msg_sel >= filtered_total - 1) {
-            display.setColor(DisplayDriver::LIGHT);
+            display.setColor(UIColor::secondary_txt);
             display.drawTextCentered(display.width() / 2, 57, "...");
           }
         }
       }
     } else if (_page == HomePage::PRESETS) {
-      display.setColor(DisplayDriver::YELLOW);
+      display.setColor(UIColor::title_txt);
       display.setTextSize(1);
 
       if (_preset_target_choosing) {
@@ -2427,11 +2438,11 @@ public:
         const char* opts[2] = { "[Channel...]", "[DM...]" };
         for (int i = 0; i < 2; i++, y += 14) {
           if (i == _preset_target_sel) {
-            display.setColor(DisplayDriver::YELLOW);
+            display.setColor(UIColor::title_txt);
             display.setCursor(0, y);
             display.print(">");
           }
-          display.setColor(i == _preset_target_sel ? DisplayDriver::YELLOW : DisplayDriver::LIGHT);
+          display.setColor(i == _preset_target_sel ? UIColor::title_txt : UIColor::secondary_txt);
           display.setCursor(8, y);
           display.print(opts[i]);
         }
@@ -2447,7 +2458,7 @@ public:
         if (_preset_edit_sel >= preset_count) _preset_edit_sel = preset_count > 0 ? preset_count - 1 : 0;
 
         if (preset_count == 0) {
-          display.setColor(DisplayDriver::LIGHT);
+          display.setColor(UIColor::secondary_txt);
           display.drawTextCentered(display.width() / 2, TOP_BAR_H + 24, "No presets");
         } else {
           int visible = 4;
@@ -2462,11 +2473,11 @@ public:
             if (preset_buf[i][0] == '\0') continue;
             if (vi < scroll_top) { vi++; continue; }
             if (vi == _preset_edit_sel) {
-              display.setColor(DisplayDriver::YELLOW);
+              display.setColor(UIColor::title_txt);
               display.setCursor(0, y);
               display.print(">");
             }
-            display.setColor(vi == _preset_edit_sel ? DisplayDriver::YELLOW : DisplayDriver::LIGHT);
+            display.setColor(vi == _preset_edit_sel ? UIColor::title_txt : UIColor::secondary_txt);
             display.drawTextEllipsized(8, y, display.width() - 8, preset_buf[i]);
             y += 10;
             vi++;
@@ -2486,11 +2497,11 @@ public:
         int y = TOP_BAR_H + 10;
         for (int i = scroll_top; i < scroll_top + visible && i < total_items; i++, y += 10) {
           if (i == _preset_sel && !_sb_active) {
-            display.setColor(DisplayDriver::YELLOW);
+            display.setColor(UIColor::title_txt);
             display.setCursor(0, y);
             display.print(">");
           }
-          display.setColor(i == _preset_sel ? DisplayDriver::YELLOW : DisplayDriver::LIGHT);
+          display.setColor(i == _preset_sel ? UIColor::title_txt : UIColor::secondary_txt);
           const char* label;
           if (i < PRESET_MSG_COUNT) {
             label = (i == PRESET_GPS_INDEX) ? "Send Location" : preset_messages[i];
@@ -2512,7 +2523,7 @@ public:
       }
     } else if (_page == HomePage::RECENT) {
       the_mesh.getRecentlyHeard(recent, UI_RECENT_LIST_SIZE);
-      display.setColor(DisplayDriver::GREEN);
+      display.setColor(UIColor::primary_txt);
       int y = TOP_BAR_H + 2;
       for (int i = 0; i < UI_RECENT_LIST_SIZE; i++, y += 10) {
         auto a = &recent[i];
@@ -2526,10 +2537,10 @@ public:
         } else {
           sprintf(tmp, "%dh", secs / (60*60));
         }
-        
+
         int timestamp_width = display.getTextWidth(tmp);
         int max_name_width = display.width() - timestamp_width - 1;
-        
+
         char filtered_recent_name[sizeof(a->name)];
         display.translateUTF8ToBlocks(filtered_recent_name, a->name, sizeof(filtered_recent_name));
         display.drawTextEllipsized(0, y, max_name_width, filtered_recent_name);
@@ -2539,20 +2550,20 @@ public:
     } else if (_page == HomePage::TRACE) {
       display.setTextSize(1);
       if (_ct_gps_pending || _ct_gps_done || _ct_gps_no_fix) {
-        display.setColor(DisplayDriver::YELLOW);
+        display.setColor(UIColor::title_txt);
         snprintf(tmp, sizeof(tmp), "Location: %s", _ct_target_name);
         display.setCursor(0, TOP_BAR_H + 6);
         display.printWordWrap(tmp, display.width());
         int cy = TOP_BAR_H + 6 + getTextLines(display, tmp, display.width()) * 10 - _ct_detail_scroll * 10;
         if (_ct_gps_done) {
           ContactCache* cc = findCache(_ct_path_key);
-          display.setColor(DisplayDriver::LIGHT);
+          display.setColor(UIColor::secondary_txt);
           if (cc && cc->has_gps) {
             snprintf(tmp, sizeof(tmp), "%.5f, %.5f", cc->gps_lat, cc->gps_lon);
             if (cy >= TOP_BAR_H && cy < display.height())
               display.drawTextEllipsized(0, cy, display.width(), tmp);
             if (cy + 10 >= TOP_BAR_H && cy + 10 < display.height()) {
-              display.setColor(DisplayDriver::GREEN);
+              display.setColor(UIColor::primary_txt);
               display.drawTextCentered(display.width() / 2, cy + 10, "ENTER to navigate");
             }
           } else {
@@ -2560,11 +2571,11 @@ public:
               display.drawTextEllipsized(0, cy, display.width(), "No GPS data");
           }
         } else if (_ct_gps_no_fix) {
-          display.setColor(DisplayDriver::LIGHT);
+          display.setColor(UIColor::secondary_txt);
           if (cy >= TOP_BAR_H && cy < display.height())
             display.drawTextCentered(display.width() / 2, cy, "No GPS fix");
         } else {
-          display.setColor(DisplayDriver::LIGHT);
+          display.setColor(UIColor::secondary_txt);
           if (cy >= TOP_BAR_H && cy < display.height())
             display.drawTextCentered(display.width() / 2, cy, "Requesting...");
           if (millis() > _ct_gps_timeout) {
@@ -2575,13 +2586,13 @@ public:
           }
         }
       } else if (_ct_ping_pending || _ct_ping_done) {
-        display.setColor(DisplayDriver::YELLOW);
+        display.setColor(UIColor::title_txt);
         snprintf(tmp, sizeof(tmp), "Ping: %s", _ct_target_name);
         display.setCursor(0, TOP_BAR_H + 6);
         display.printWordWrap(tmp, display.width());
         int cy = TOP_BAR_H + 6 + getTextLines(display, tmp, display.width()) * 10 - _ct_detail_scroll * 10;
         if (_ct_ping_done) {
-          display.setColor(DisplayDriver::GREEN);
+          display.setColor(UIColor::primary_txt);
           snprintf(tmp, sizeof(tmp), "RTT: %lums", (unsigned long)_ct_ping_latency);
           if (cy >= TOP_BAR_H && cy < display.height())
             display.drawTextEllipsized(0, cy, display.width(), tmp);
@@ -2592,7 +2603,7 @@ public:
           if (cy + 20 >= TOP_BAR_H && cy + 20 < display.height())
             display.drawTextEllipsized(0, cy + 20, display.width(), tmp);
         } else {
-          display.setColor(DisplayDriver::LIGHT);
+          display.setColor(UIColor::secondary_txt);
           if (cy >= TOP_BAR_H && cy < display.height())
             display.drawTextCentered(display.width() / 2, cy, "Pinging...");
           if (millis() > _ct_ping_timeout) {
@@ -2603,14 +2614,14 @@ public:
           }
         }
       } else if (_ct_status_pending || _ct_status_done) {
-        display.setColor(DisplayDriver::YELLOW);
+        display.setColor(UIColor::title_txt);
         snprintf(tmp, sizeof(tmp), "Status: %s", _ct_target_name);
         display.setCursor(0, TOP_BAR_H + 6);
         display.printWordWrap(tmp, display.width());
         int cy = TOP_BAR_H + 6 + getTextLines(display, tmp, display.width()) * 10 - _ct_detail_scroll * 10;
         if (_ct_status_done) {
           ContactCache* cc = findCache(_ct_path_key);
-          display.setColor(DisplayDriver::LIGHT);
+          display.setColor(UIColor::secondary_txt);
           if (cc && cc->has_status) {
             uint32_t up = cc->uptime_secs;
             uint32_t d = up / 86400; uint32_t h = (up % 86400) / 3600; uint32_t m = (up % 3600) / 60;
@@ -2628,7 +2639,7 @@ public:
               display.drawTextEllipsized(0, cy, display.width(), "No data");
           }
         } else {
-          display.setColor(DisplayDriver::LIGHT);
+          display.setColor(UIColor::secondary_txt);
           if (cy >= TOP_BAR_H && cy < display.height())
             display.drawTextCentered(display.width() / 2, cy, "Waiting...");
           if (millis() > _ct_status_timeout) {
@@ -2639,14 +2650,14 @@ public:
           }
         }
       } else if (_ct_telem_pending || _ct_telem_done) {
-        display.setColor(DisplayDriver::YELLOW);
+        display.setColor(UIColor::title_txt);
         snprintf(tmp, sizeof(tmp), "Telemetry: %s", _ct_target_name);
         display.setCursor(0, TOP_BAR_H + 6);
         display.printWordWrap(tmp, display.width());
         int cy = TOP_BAR_H + 6 + getTextLines(display, tmp, display.width()) * 10 - _ct_detail_scroll * 10;
         if (_ct_telem_done) {
           ContactCache* cc = findCache(_ct_path_key);
-          display.setColor(DisplayDriver::LIGHT);
+          display.setColor(UIColor::secondary_txt);
           if (cc && cc->has_telem) {
             snprintf(tmp, sizeof(tmp), "Batt: %.2fV", cc->voltage);
             if (cy >= TOP_BAR_H && cy < display.height())
@@ -2661,7 +2672,7 @@ public:
               display.drawTextEllipsized(0, cy, display.width(), "No data");
           }
         } else {
-          display.setColor(DisplayDriver::LIGHT);
+          display.setColor(UIColor::secondary_txt);
           if (cy >= TOP_BAR_H && cy < display.height())
             display.drawTextCentered(display.width() / 2, cy, "Waiting...");
           if (millis() > _ct_telem_timeout) {
@@ -2673,7 +2684,7 @@ public:
         }
       } else if (_ct_path_pending) {
         // Path discovery in progress
-        display.setColor(DisplayDriver::YELLOW);
+        display.setColor(UIColor::title_txt);
         snprintf(tmp, sizeof(tmp), "Finding: %s", _ct_target_name);
         display.setCursor(0, TOP_BAR_H + 6);
         display.printWordWrap(tmp, display.width());
@@ -2683,7 +2694,7 @@ public:
           if (cc && cc->has_path_info) {
             if (cc->path_hops > 0) {
               snprintf(tmp, sizeof(tmp), "Found! %d hops", cc->path_hops);
-              display.setColor(DisplayDriver::YELLOW);
+              display.setColor(UIColor::title_txt);
               if (cy >= TOP_BAR_H && cy < display.height())
                 display.drawTextEllipsized(0, cy, display.width(), tmp);
               // Hop hex chain
@@ -2693,7 +2704,7 @@ public:
               for (int h = 0; h < cc->path_hops && pos < 44; h++) {
                 pos += snprintf(hops + pos, sizeof(hops) - pos, "%s%02X", h > 0 ? " " : "", cc->path[h * cphs]);
               }
-              display.setColor(DisplayDriver::LIGHT);
+              display.setColor(UIColor::secondary_txt);
               if (cy + 10 >= TOP_BAR_H && cy + 10 < display.height())
                 display.drawTextEllipsized(0, cy + 10, display.width(), hops);
               float snr_f = (float)cc->snr_x4 / 4.0f;
@@ -2701,22 +2712,22 @@ public:
               if (cy + 20 >= TOP_BAR_H && cy + 20 < display.height())
                 display.drawTextEllipsized(0, cy + 20, display.width(), tmp);
             } else {
-              display.setColor(DisplayDriver::YELLOW);
+              display.setColor(UIColor::title_txt);
               if (cy >= TOP_BAR_H && cy < display.height())
                 display.drawTextEllipsized(0, cy, display.width(), "Found! Direct");
               float snr_f = (float)cc->snr_x4 / 4.0f;
               snprintf(tmp, sizeof(tmp), "RSSI:%d SNR:%.1f", cc->rssi, snr_f);
-              display.setColor(DisplayDriver::LIGHT);
+              display.setColor(UIColor::secondary_txt);
               if (cy + 10 >= TOP_BAR_H && cy + 10 < display.height())
                 display.drawTextEllipsized(0, cy + 10, display.width(), tmp);
             }
           } else {
-            display.setColor(DisplayDriver::YELLOW);
+            display.setColor(UIColor::title_txt);
             if (cy >= TOP_BAR_H && cy < display.height())
               display.drawTextCentered(display.width() / 2, cy, "Path updated!");
           }
         } else {
-          display.setColor(DisplayDriver::LIGHT);
+          display.setColor(UIColor::secondary_txt);
           if (cy >= TOP_BAR_H && cy < display.height())
             display.drawTextCentered(display.width() / 2, cy, "Searching...");
           if (millis() > _ct_path_timeout) {
@@ -2730,7 +2741,7 @@ public:
         // Contact detail + action menu
         ContactInfo ci;
         if (getContactByKey(_ct_action_key, ci)) {
-          display.setColor(DisplayDriver::YELLOW);
+          display.setColor(UIColor::title_txt);
           char ct_hdr[48];
           snprintf(ct_hdr, sizeof(ct_hdr), "<%02X> %s", ci.id.pub_key[0], ci.name);
           display.drawTextEllipsized(0, TOP_BAR_H, display.width(), ct_hdr);
@@ -2835,25 +2846,25 @@ public:
           int y = TOP_BAR_H + 10;
           for (int i = _ct_detail_scroll; i < _ct_detail_scroll + visible && i < item_count; i++, y += 10) {
             if (item_is_action[i] && i == _ct_action_sel) {
-              display.setColor(DisplayDriver::YELLOW);
+              display.setColor(UIColor::title_txt);
               display.setCursor(0, y);
               display.print(">");
             }
-            display.setColor(item_is_action[i] && i == _ct_action_sel ? DisplayDriver::YELLOW :
-                           item_is_action[i] ? DisplayDriver::LIGHT : DisplayDriver::LIGHT);
+            display.setColor(item_is_action[i] && i == _ct_action_sel ? UIColor::title_txt :
+                           item_is_action[i] ? UIColor::secondary_txt : UIColor::secondary_txt);
             display.drawTextEllipsized(8, y, display.width() - 8, items[i]);
           }
         }
       } else {
         // Contact list
         rebuildContactsSorted();
-        display.setColor(DisplayDriver::YELLOW);
+        display.setColor(UIColor::title_txt);
         const char* filter_name = _ct_filter == 0 ? "All" : _ct_filter == 1 ? "Contacts" : "Repeaters";
         snprintf(tmp, sizeof(tmp), "-- %s (%d) --", filter_name, _ct_count);
         display.drawTextCentered(display.width() / 2, TOP_BAR_H, tmp);
 
         if (_ct_count == 0) {
-          display.setColor(DisplayDriver::LIGHT);
+          display.setColor(UIColor::secondary_txt);
           display.drawTextCentered(display.width() / 2, TOP_BAR_H + 22, "No contacts");
         } else {
           int visible = 4;
@@ -2867,11 +2878,11 @@ public:
             ContactInfo ci;
             if (the_mesh.getContactByIdx(_ct_sorted[v], ci)) {
               if (v == _ct_sel && !_sb_active) {
-                display.setColor(DisplayDriver::YELLOW);
+                display.setColor(UIColor::title_txt);
                 display.setCursor(0, y);
                 display.print(">");
               }
-              display.setColor(v == _ct_sel ? DisplayDriver::YELLOW : DisplayDriver::LIGHT);
+              display.setColor(v == _ct_sel ? UIColor::title_txt : UIColor::secondary_txt);
               // Hash prefix
               uint8_t hash = ci.id.pub_key[0];
               char prefix[8];
@@ -2946,20 +2957,20 @@ public:
           _ct_gps_pending || _ct_gps_done || _ct_gps_no_fix) {
         // Render pending sub-states (same as contacts page)
         if (_ct_gps_pending || _ct_gps_done || _ct_gps_no_fix) {
-          display.setColor(DisplayDriver::YELLOW);
+          display.setColor(UIColor::title_txt);
           snprintf(tmp, sizeof(tmp), "Location: %s", _ct_target_name);
           display.setCursor(0, TOP_BAR_H + 6);
           display.printWordWrap(tmp, display.width());
           int cy = TOP_BAR_H + 6 + getTextLines(display, tmp, display.width()) * 10 - _ct_detail_scroll * 10;
           if (_ct_gps_done) {
             ContactCache* cc = findCache(_ct_path_key);
-            display.setColor(DisplayDriver::LIGHT);
+            display.setColor(UIColor::secondary_txt);
             if (cc && cc->has_gps) {
               snprintf(tmp, sizeof(tmp), "%.5f, %.5f", cc->gps_lat, cc->gps_lon);
               if (cy >= TOP_BAR_H && cy < display.height())
                 display.drawTextEllipsized(0, cy, display.width(), tmp);
               if (cy + 10 >= TOP_BAR_H && cy + 10 < display.height()) {
-                display.setColor(DisplayDriver::GREEN);
+                display.setColor(UIColor::primary_txt);
                 display.drawTextCentered(display.width() / 2, cy + 10, "ENTER to navigate");
               }
             } else {
@@ -2967,23 +2978,23 @@ public:
                 display.drawTextEllipsized(0, cy, display.width(), "No GPS data");
             }
           } else if (_ct_gps_no_fix) {
-            display.setColor(DisplayDriver::LIGHT);
+            display.setColor(UIColor::secondary_txt);
             if (cy >= TOP_BAR_H && cy < display.height())
               display.drawTextCentered(display.width() / 2, cy, "No GPS fix");
           } else {
-            display.setColor(DisplayDriver::LIGHT);
+            display.setColor(UIColor::secondary_txt);
             if (cy >= TOP_BAR_H && cy < display.height())
               display.drawTextCentered(display.width() / 2, cy, "Requesting...");
             if (millis() > _ct_gps_timeout) { _ct_gps_pending = false; _scan_action = true; _task->showAlert("Location timeout", 1200); }
           }
         } else if (_ct_ping_pending || _ct_ping_done) {
-          display.setColor(DisplayDriver::YELLOW);
+          display.setColor(UIColor::title_txt);
           snprintf(tmp, sizeof(tmp), "Ping: %s", _ct_target_name);
           display.setCursor(0, TOP_BAR_H + 6);
           display.printWordWrap(tmp, display.width());
           int cy = TOP_BAR_H + 6 + getTextLines(display, tmp, display.width()) * 10 - _ct_detail_scroll * 10;
           if (_ct_ping_done) {
-            display.setColor(DisplayDriver::GREEN);
+            display.setColor(UIColor::primary_txt);
             snprintf(tmp, sizeof(tmp), "RTT: %lums", (unsigned long)_ct_ping_latency);
             if (cy >= TOP_BAR_H && cy < display.height())
               display.drawTextEllipsized(0, cy, display.width(), tmp);
@@ -2994,20 +3005,20 @@ public:
             if (cy + 20 >= TOP_BAR_H && cy + 20 < display.height())
               display.drawTextEllipsized(0, cy + 20, display.width(), tmp);
           } else {
-            display.setColor(DisplayDriver::LIGHT);
+            display.setColor(UIColor::secondary_txt);
             if (cy >= TOP_BAR_H && cy < display.height())
               display.drawTextCentered(display.width() / 2, cy, "Pinging...");
             if (millis() > _ct_ping_timeout) { _ct_ping_pending = false; _scan_action = true; _task->showAlert("Ping timeout", 1200); }
           }
         } else if (_ct_status_pending || _ct_status_done) {
-          display.setColor(DisplayDriver::YELLOW);
+          display.setColor(UIColor::title_txt);
           snprintf(tmp, sizeof(tmp), "Status: %s", _ct_target_name);
           display.setCursor(0, TOP_BAR_H + 6);
           display.printWordWrap(tmp, display.width());
           int cy = TOP_BAR_H + 6 + getTextLines(display, tmp, display.width()) * 10 - _ct_detail_scroll * 10;
           if (_ct_status_done) {
             ContactCache* cc = findCache(_ct_path_key);
-            display.setColor(DisplayDriver::LIGHT);
+            display.setColor(UIColor::secondary_txt);
             if (cc && cc->has_status) {
               uint32_t up = cc->uptime_secs;
               uint32_t d = up / 86400; uint32_t h = (up % 86400) / 3600; uint32_t m = (up % 3600) / 60;
@@ -3023,20 +3034,20 @@ public:
                 display.drawTextEllipsized(0, cy, display.width(), "No data");
             }
           } else {
-            display.setColor(DisplayDriver::LIGHT);
+            display.setColor(UIColor::secondary_txt);
             if (cy >= TOP_BAR_H && cy < display.height())
               display.drawTextCentered(display.width() / 2, cy, "Waiting...");
             if (millis() > _ct_status_timeout) { _ct_status_pending = false; _scan_action = true; _task->showAlert("Status timeout", 1200); }
           }
         } else if (_ct_telem_pending || _ct_telem_done) {
-          display.setColor(DisplayDriver::YELLOW);
+          display.setColor(UIColor::title_txt);
           snprintf(tmp, sizeof(tmp), "Telemetry: %s", _ct_target_name);
           display.setCursor(0, TOP_BAR_H + 6);
           display.printWordWrap(tmp, display.width());
           int cy = TOP_BAR_H + 6 + getTextLines(display, tmp, display.width()) * 10 - _ct_detail_scroll * 10;
           if (_ct_telem_done) {
             ContactCache* cc = findCache(_ct_path_key);
-            display.setColor(DisplayDriver::LIGHT);
+            display.setColor(UIColor::secondary_txt);
             if (cc && cc->has_telem) {
               snprintf(tmp, sizeof(tmp), "Batt: %.2fV", cc->voltage);
               if (cy >= TOP_BAR_H && cy < display.height())
@@ -3051,13 +3062,13 @@ public:
                 display.drawTextEllipsized(0, cy, display.width(), "No data");
             }
           } else {
-            display.setColor(DisplayDriver::LIGHT);
+            display.setColor(UIColor::secondary_txt);
             if (cy >= TOP_BAR_H && cy < display.height())
               display.drawTextCentered(display.width() / 2, cy, "Waiting...");
             if (millis() > _ct_telem_timeout) { _ct_telem_pending = false; _scan_action = true; _task->showAlert("Telem timeout", 1200); }
           }
         } else if (_ct_path_pending) {
-          display.setColor(DisplayDriver::YELLOW);
+          display.setColor(UIColor::title_txt);
           snprintf(tmp, sizeof(tmp), "Finding: %s", _ct_target_name);
           display.setCursor(0, TOP_BAR_H + 6);
           display.printWordWrap(tmp, display.width());
@@ -3067,26 +3078,26 @@ public:
             if (cc && cc->has_path_info) {
               if (cc->path_hops > 0) {
                 snprintf(tmp, sizeof(tmp), "Found! %d hops", cc->path_hops);
-                display.setColor(DisplayDriver::YELLOW);
+                display.setColor(UIColor::title_txt);
                 if (cy >= TOP_BAR_H && cy < display.height())
                   display.drawTextEllipsized(0, cy, display.width(), tmp);
               } else {
-                display.setColor(DisplayDriver::YELLOW);
+                display.setColor(UIColor::title_txt);
                 if (cy >= TOP_BAR_H && cy < display.height())
                   display.drawTextEllipsized(0, cy, display.width(), "Found! Direct");
               }
               float snr_f = (float)cc->snr_x4 / 4.0f;
               snprintf(tmp, sizeof(tmp), "RSSI:%d SNR:%.1f", cc->rssi, snr_f);
-              display.setColor(DisplayDriver::LIGHT);
+              display.setColor(UIColor::secondary_txt);
               if (cy + 10 >= TOP_BAR_H && cy + 10 < display.height())
                 display.drawTextEllipsized(0, cy + 10, display.width(), tmp);
             } else {
-              display.setColor(DisplayDriver::YELLOW);
+              display.setColor(UIColor::title_txt);
               if (cy >= TOP_BAR_H && cy < display.height())
                 display.drawTextCentered(display.width() / 2, cy, "Path updated!");
             }
           } else {
-            display.setColor(DisplayDriver::LIGHT);
+            display.setColor(UIColor::secondary_txt);
             if (cy >= TOP_BAR_H && cy < display.height())
               display.drawTextCentered(display.width() / 2, cy, "Searching...");
             if (millis() > _ct_path_timeout) { _ct_path_pending = false; _scan_action = true; _task->showAlert("No path found", 1200); }
@@ -3095,7 +3106,7 @@ public:
       } else if (_scan_action) {
         // Action menu for selected scan result
         ScanResult& sr = _scan_results[_scan_sel];
-        display.setColor(DisplayDriver::YELLOW);
+        display.setColor(UIColor::title_txt);
         char sr_hdr[48];
         snprintf(sr_hdr, sizeof(sr_hdr), "<%02X> %s", sr.pub_key[0], sr.name);
         display.drawTextEllipsized(0, TOP_BAR_H, display.width(), sr_hdr);
@@ -3172,21 +3183,21 @@ public:
         int y = TOP_BAR_H + 10;
         for (int i = _scan_detail_scroll; i < _scan_detail_scroll + visible && i < item_count; i++, y += 10) {
           if (item_is_action[i] && i == _scan_action_sel) {
-            display.setColor(DisplayDriver::YELLOW);
+            display.setColor(UIColor::title_txt);
             display.setCursor(0, y);
             display.print(">");
           }
-          display.setColor(item_is_action[i] && i == _scan_action_sel ? DisplayDriver::YELLOW : DisplayDriver::LIGHT);
+          display.setColor(item_is_action[i] && i == _scan_action_sel ? UIColor::title_txt : UIColor::secondary_txt);
           display.drawTextEllipsized(8, y, display.width() - 8, items[i]);
         }
       } else {
         // Scan result list
-        display.setColor(DisplayDriver::YELLOW);
+        display.setColor(UIColor::title_txt);
         snprintf(tmp, sizeof(tmp), "-- Nearby (%d) --", _scan_count);
         display.drawTextCentered(display.width() / 2, TOP_BAR_H, tmp);
 
         if (_scan_count == 0) {
-          display.setColor(DisplayDriver::LIGHT);
+          display.setColor(UIColor::secondary_txt);
           if (_scan_active) {
             display.drawTextCentered(display.width() / 2, TOP_BAR_H + 22, "Scanning...");
             if (millis() > _scan_timeout) {
@@ -3215,11 +3226,11 @@ public:
           for (int v = scroll_top; v < scroll_top + visible && v < _scan_count; v++, y += 10) {
             ScanResult& sr = _scan_results[v];
             if (v == _scan_sel && !_sb_active) {
-              display.setColor(DisplayDriver::YELLOW);
+              display.setColor(UIColor::title_txt);
               display.setCursor(0, y);
               display.print(">");
             }
-            display.setColor(v == _scan_sel ? DisplayDriver::YELLOW : DisplayDriver::LIGHT);
+            display.setColor(v == _scan_sel ? UIColor::title_txt : UIColor::secondary_txt);
             char line[48];
             float snr_f = (float)sr.snr_x4 / 4.0f;
             snprintf(line, sizeof(line), "<%02X> %s %.1f", sr.pub_key[0], sr.name, snr_f);
@@ -3227,7 +3238,7 @@ public:
           }
 
           if (_scan_active) {
-            display.setColor(DisplayDriver::LIGHT);
+            display.setColor(UIColor::secondary_txt);
             display.setCursor(display.width() - 18, TOP_BAR_H);
             display.print("...");
           }
@@ -3255,7 +3266,7 @@ public:
         } else {
           snprintf(tmp, sizeof(tmp), "<%s> Signal", sig_hash_hex);
         }
-        display.setColor(DisplayDriver::YELLOW);
+        display.setColor(UIColor::title_txt);
         display.drawTextEllipsized(0, TOP_BAR_H, display.width(), tmp);
 
         const char* items[9];
@@ -3303,21 +3314,21 @@ public:
         int y = TOP_BAR_H + 10;
         for (int i = _sig_detail_scroll; i < item_count && y < 64; i++, y += 10) {
           if (item_is_action[i] && i == _sig_action_sel) {
-            display.setColor(DisplayDriver::YELLOW);
+            display.setColor(UIColor::title_txt);
             display.setCursor(0, y);
             display.print(">");
           }
-          display.setColor(item_is_action[i] && i == _sig_action_sel ? DisplayDriver::YELLOW : DisplayDriver::LIGHT);
+          display.setColor(item_is_action[i] && i == _sig_action_sel ? UIColor::title_txt : UIColor::secondary_txt);
           display.drawTextEllipsized(8, y, display.width() - 8, items[i]);
         }
       } else {
         // Signal list
-        display.setColor(DisplayDriver::YELLOW);
+        display.setColor(UIColor::title_txt);
         snprintf(tmp, sizeof(tmp), "-- Signals (%d) --", _task->_signal_count);
         display.drawTextCentered(display.width() / 2, TOP_BAR_H, tmp);
 
         if (_task->_signal_count == 0) {
-          display.setColor(DisplayDriver::LIGHT);
+          display.setColor(UIColor::secondary_txt);
           display.drawTextCentered(display.width() / 2, TOP_BAR_H + 22, "No signals yet");
         } else {
           // Sort by the shared canonical order (best first) — matches the app + status bar
@@ -3351,17 +3362,17 @@ public:
 
             // Selector (hidden when status bar is focused)
             if (sel && !_sb_active) {
-              display.setColor(DisplayDriver::YELLOW);
+              display.setColor(UIColor::title_txt);
               display.setCursor(0, y);
               display.print(">");
             } else if (_task->isWatchedSignal(se)) {
               // Watched marker: small dot in the selector column
-              display.setColor(DisplayDriver::GREEN);
+              display.setColor(UIColor::primary_txt);
               display.fillRect(2, y + 3, 2, 2);
             }
 
             // Hex ID
-            display.setColor(sel ? DisplayDriver::YELLOW : DisplayDriver::LIGHT);
+            display.setColor(sel ? UIColor::title_txt : UIColor::secondary_txt);
             snprintf(tmp, sizeof(tmp), "%02X", se.id);
             display.setCursor(col_id, y);
             display.print(tmp);
@@ -3369,7 +3380,7 @@ public:
             // RX bars: down-arrow + 4 bars (drawn first, matching status bar order)
             int bars_y = y + 1;
             int bx = col_rx;
-            display.setColor(DisplayDriver::GREEN);
+            display.setColor(UIColor::primary_txt);
             // Down arrow ▼
             display.fillRect(bx, bars_y, 3, 1);
             display.fillRect(bx + 1, bars_y + 1, 1, 1);
@@ -3386,22 +3397,22 @@ public:
                 int bx2 = bx + b * 3;
                 int by2 = bars_y + (8 - bh);
                 if (b < rx_bars) {
-                  display.setColor(DisplayDriver::GREEN);
+                  display.setColor(UIColor::primary_txt);
                   display.fillRect(bx2, by2, 2, bh);
                 } else {
-                  display.setColor(DisplayDriver::GREEN);
+                  display.setColor(UIColor::primary_txt);
                   display.fillRect(bx2, bars_y + 7, 2, 1);
                 }
               }
             } else {
-              display.setColor(DisplayDriver::LIGHT);
+              display.setColor(UIColor::secondary_txt);
               display.setCursor(bx + 2, y);
               display.print("?");
             }
 
             // TX bars: up-arrow + 4 bars / X / ?
             bx = col_tx;
-            display.setColor(DisplayDriver::GREEN);
+            display.setColor(UIColor::primary_txt);
             // Up arrow ▲
             display.fillRect(bx + 1, bars_y, 1, 1);
             display.fillRect(bx, bars_y + 1, 3, 1);
@@ -3418,28 +3429,28 @@ public:
                 int bx2 = bx + b * 3;
                 int by2 = bars_y + (8 - bh);
                 if (b < tx_bars) {
-                  display.setColor(DisplayDriver::GREEN);
+                  display.setColor(UIColor::primary_txt);
                   display.fillRect(bx2, by2, 2, bh);
                 } else {
-                  display.setColor(DisplayDriver::GREEN);
+                  display.setColor(UIColor::primary_txt);
                   display.fillRect(bx2, bars_y + 7, 2, 1);
                 }
               }
             } else if (se.tx_failed) {
-              display.setColor(DisplayDriver::RED);
+              display.setColor(UIColor::warning_txt);
               display.setCursor(bx + 2, y);
               display.print("X");
             } else {
               bool pinging = _task->_auto_ping_pending && _task->_auto_ping_current_id == se.id;
               if (!pinging || (millis() / 300) % 2) {
-                display.setColor(pinging ? DisplayDriver::YELLOW : DisplayDriver::LIGHT);
+                display.setColor(pinging ? UIColor::title_txt : UIColor::secondary_txt);
                 display.setCursor(bx + 2, y);
                 display.print("?");
               }
             }
 
             // Packet counts (rx/tx — matches bar order), clamped to the age column
-            display.setColor(sel ? DisplayDriver::YELLOW : DisplayDriver::LIGHT);
+            display.setColor(sel ? UIColor::title_txt : UIColor::secondary_txt);
             snprintf(tmp, sizeof(tmp), "%u/%u", se.rx_count, se.tx_count);
             display.drawTextEllipsized(col_cnt, y, col_age - col_cnt - 2, tmp);
 
@@ -3450,14 +3461,14 @@ public:
               else if (age_s < 3600) snprintf(tmp, sizeof(tmp), "%lum", age_s / 60);
               else snprintf(tmp, sizeof(tmp), "%luh", age_s / 3600);
             }
-            display.setColor(sel ? DisplayDriver::YELLOW : DisplayDriver::LIGHT);
+            display.setColor(sel ? UIColor::title_txt : UIColor::secondary_txt);
             display.setCursor(col_age, y);
             display.print(tmp);
           }
         }
       }
     } else if (_page == HomePage::RADIO) {
-      display.setColor(DisplayDriver::YELLOW);
+      display.setColor(UIColor::primary_txt);
       display.setTextSize(1);
       // freq / sf
       display.setCursor(0, TOP_BAR_H + 2);
@@ -3495,7 +3506,7 @@ public:
         int idx = (_task->_pkt_log_next - 1 - _pkt_sel + PACKET_LOG_SIZE) % PACKET_LOG_SIZE;
         auto& pkt = _task->_pkt_log[idx];
 
-        display.setColor(DisplayDriver::YELLOW);
+        display.setColor(UIColor::title_txt);
         display.drawTextCentered(display.width() / 2, TOP_BAR_H, "-- Pkt Detail --");
 
         // Build detail items
@@ -3586,13 +3597,13 @@ public:
         // Render detail rows
         int y = TOP_BAR_H + 10;
         for (int i = _pkt_detail_scroll; i < _pkt_detail_scroll + detail_visible && i < detail_count; i++, y += 10) {
-          display.setColor(DisplayDriver::LIGHT);
+          display.setColor(UIColor::secondary_txt);
           display.drawTextEllipsized(0, y, display.width(), detail_items[i]);
         }
 
       } else {
         // List view
-        display.setColor(DisplayDriver::YELLOW);
+        display.setColor(UIColor::title_txt);
         if (total > 0) {
           snprintf(tmp, sizeof(tmp), "-- Packets %d/%d --", _pkt_sel + 1, total);
         } else {
@@ -3601,7 +3612,7 @@ public:
         display.drawTextCentered(display.width() / 2, TOP_BAR_H, tmp);
 
         if (total == 0) {
-          display.setColor(DisplayDriver::LIGHT);
+          display.setColor(UIColor::secondary_txt);
           display.drawTextCentered(display.width() / 2, TOP_BAR_H + 22, "No packets yet");
         } else {
           if (_pkt_sel >= total) _pkt_sel = total - 1;
@@ -3638,13 +3649,13 @@ public:
             else snprintf(age_buf, sizeof(age_buf), "%luh", age_s / 3600);
             char marker = (item == _pkt_sel && !_sb_active) ? '>' : ' ';
             snprintf(tmp, sizeof(tmp), "%c%s %02X %d/%.1f %s", marker, type_str, pkt.first_hop, pkt.rssi, snr_f, age_buf);
-            display.setColor(item == _pkt_sel ? DisplayDriver::YELLOW : DisplayDriver::LIGHT);
+            display.setColor(item == _pkt_sel ? UIColor::title_txt : UIColor::secondary_txt);
             display.drawTextEllipsized(0, y, display.width(), tmp);
           }
         }
       }
     } else if (_page == HomePage::ADVERT) {
-      display.setColor(DisplayDriver::GREEN);
+      display.setColor(UIColor::primary_txt);
       display.drawXbm((display.width() - 32) / 2, TOP_BAR_H + 4, advert_icon, 32, 32);
       display.drawTextCentered(display.width() / 2, TOP_BAR_H + 40, "advert: " PRESS_LABEL);
 #if ENV_INCLUDE_GPS == 1
@@ -3663,24 +3674,33 @@ public:
 #else
       strcpy(buf, gps_state ? "gps on" : "gps off");
 #endif
+      display.setColor(UIColor::primary_txt);
       display.drawTextLeftAlign(0, y, buf);
       if (nmea == NULL) {
         y = y + 12;
+        display.setColor(UIColor::secondary_txt);
         display.drawTextLeftAlign(0, y, "Can't access GPS");
       } else {
+        display.setColor(UIColor::primary_txt);
         strcpy(buf, nmea->isValid()?"fix":"no fix");
         display.drawTextRightAlign(display.width()-1, y, buf);
         y = y + 12;
+        display.setColor(UIColor::secondary_txt);
         display.drawTextLeftAlign(0, y, "sat");
+        display.setColor(UIColor::primary_txt);
         sprintf(buf, "%d", nmea->satellitesCount());
         display.drawTextRightAlign(display.width()-1, y, buf);
         y = y + 12;
+        display.setColor(UIColor::secondary_txt);
         display.drawTextLeftAlign(0, y, "pos");
-        sprintf(buf, "%.4f %.4f", 
+        display.setColor(UIColor::primary_txt);
+        sprintf(buf, "%.4f %.4f",
           nmea->getLatitude()/1000000., nmea->getLongitude()/1000000.);
         display.drawTextRightAlign(display.width()-1, y, buf);
         y = y + 12;
+        display.setColor(UIColor::secondary_txt);
         display.drawTextLeftAlign(0, y, "alt");
+        display.setColor(UIColor::primary_txt);
         sprintf(buf, "%.2f", nmea->getAltitude()/1000.);
         display.drawTextRightAlign(display.width()-1, y, buf);
         y = y + 12;
@@ -3689,7 +3709,7 @@ public:
       LocationProvider* nmea = sensors.getLocationProvider();
       if (nmea == NULL || !nmea->isValid()) {
         // No fix state
-        display.setColor(DisplayDriver::YELLOW);
+        display.setColor(UIColor::title_txt);
         display.setTextSize(1);
         display.drawTextCentered(display.width() / 2, TOP_BAR_H + 12, "Waiting for fix...");
         char satbuf[16];
@@ -3698,7 +3718,7 @@ public:
         } else {
           strcpy(satbuf, "No GPS");
         }
-        display.setColor(DisplayDriver::LIGHT);
+        display.setColor(UIColor::secondary_txt);
         display.drawTextCentered(display.width() / 2, TOP_BAR_H + 28, satbuf);
       } else {
         // Speed in mph (getSpeed returns knots * 1000)
@@ -3739,7 +3759,7 @@ public:
         };
 
         // === Top row: speed, heading, sats ===
-        display.setColor(DisplayDriver::YELLOW);
+        display.setColor(UIColor::title_txt);
         display.setTextSize(1);
         char spdbuf[16];
         snprintf(spdbuf, sizeof(spdbuf), "%.0f/%.0f", speed_mph, _max_speed);
@@ -3750,23 +3770,23 @@ public:
         if (_nav_has_waypoint) {
           char wpbuf[16];
           snprintf(wpbuf, sizeof(wpbuf), "->%s", _nav_wp_name);
-          display.setColor(DisplayDriver::GREEN);
+          display.setColor(UIColor::primary_txt);
           display.drawTextCentered(display.width() / 2, TOP_BAR_H, wpbuf);
         } else if (moving) {
           int dir_idx = ((int)(course_deg + 11.25f) % 360) / 22.5f;
           if (dir_idx < 0) dir_idx = 0;
           if (dir_idx > 15) dir_idx = 15;
-          display.setColor(DisplayDriver::GREEN);
+          display.setColor(UIColor::primary_txt);
           display.drawTextCentered(display.width() / 2, TOP_BAR_H, compass_dirs[dir_idx]);
         } else {
-          display.setColor(DisplayDriver::LIGHT);
+          display.setColor(UIColor::secondary_txt);
           display.drawTextCentered(display.width() / 2, TOP_BAR_H, "--");
         }
 
         // Satellite count (right, below name row)
         char satbuf[8];
         snprintf(satbuf, sizeof(satbuf), "%ldsat", nmea->satellitesCount());
-        display.setColor(DisplayDriver::LIGHT);
+        display.setColor(UIColor::secondary_txt);
         int satW = display.getTextWidth(satbuf);
         display.setCursor(display.width() - satW - 1, TOP_BAR_H + 10);
         display.print(satbuf);
@@ -3777,7 +3797,7 @@ public:
         int r = 12;
 
         // Draw compass circle using small dots
-        display.setColor(DisplayDriver::LIGHT);
+        display.setColor(UIColor::secondary_txt);
         for (int a = 0; a < 360; a += 15) {
           float rad = a * 3.14159f / 180.0f;
           int px = cx + (int)(r * sinf(rad));
@@ -3797,7 +3817,7 @@ public:
 
         // Direction arrow (only when moving)
         if (moving) {
-          display.setColor(DisplayDriver::YELLOW);
+          display.setColor(UIColor::title_txt);
           float rad = course_deg * 3.14159f / 180.0f;
           float sr = sinf(rad);
           float cr = cosf(rad);
@@ -3851,7 +3871,7 @@ public:
           wp_dist_mi = 2 * 3958.8f * atan2f(sqrtf(a), sqrtf(1 - a));
 
           // Draw target arrow on compass (GREEN line from center toward bearing)
-          display.setColor(DisplayDriver::GREEN);
+          display.setColor(UIColor::primary_txt);
           float bsr = sinf(wp_bearing_rad);
           float bcr = cosf(wp_bearing_rad);
           int btipX = cx + (int)((r - 1) * bsr);
@@ -3883,7 +3903,7 @@ public:
         // === Bottom rows ===
         if (_nav_has_waypoint) {
           // Distance (left)
-          display.setColor(DisplayDriver::GREEN);
+          display.setColor(UIColor::primary_txt);
           char distbuf[12];
           if (wp_dist_mi < 0.1f) {
             snprintf(distbuf, sizeof(distbuf), "%.0fft", wp_dist_mi * 5280);
@@ -3916,7 +3936,7 @@ public:
           display.print(etebuf);
         } else {
           // Default: alt + odometer
-          display.setColor(DisplayDriver::LIGHT);
+          display.setColor(UIColor::secondary_txt);
           float alt_ft = nmea->getAltitude() / 1000.0f * 3.28084f;
           char altbuf[12];
           snprintf(altbuf, sizeof(altbuf), "%.0fft", alt_ft);
@@ -4003,7 +4023,9 @@ public:
             strcpy(name, "unk"); sprintf(buf, "");
         }
         display.setCursor(0, y);
+        display.setColor(UIColor::secondary_txt);
         display.print(name);
+        display.setColor(UIColor::primary_txt);
         display.setCursor(
           display.width()-display.getTextWidth(buf)-1, y
         );
@@ -4015,7 +4037,7 @@ public:
 #endif
     } else if (_page == HomePage::SETTINGS) {
       display.setTextSize(1);
-      display.setColor(DisplayDriver::YELLOW);
+      display.setColor(UIColor::title_txt);
       display.drawTextCentered(display.width() / 2, TOP_BAR_H, "-- Settings --");
 
       uint8_t items[32];
@@ -4032,21 +4054,21 @@ public:
         uint8_t id = items[i];
         if (settingIsHeader(id)) {
           const char* h = settingHeaderText(id);
-          display.setColor(DisplayDriver::LIGHT);
+          display.setColor(UIColor::secondary_txt);
           display.setCursor(2, y);
           display.print(h);
           display.fillRect(2, y + 8, (int)strlen(h) * 6, 1);  // underline section header
           continue;
         }
         bool selected = (i == _settings_sel) && !_sb_active;
-        display.setColor(selected ? DisplayDriver::YELLOW : DisplayDriver::LIGHT);
+        display.setColor(selected ? UIColor::title_txt : UIColor::secondary_txt);
         if (selected) { display.setCursor(0, y); display.print(">"); }
         formatSettingRow(id, tmp, sizeof(tmp));
         display.drawTextEllipsized(8, y, display.width() - 8, tmp);
       }
       if (_radio_edit_mode) _needs_fast_refresh = true;  // animate TX-power blink
     } else if (_page == HomePage::SHUTDOWN) {
-      display.setColor(DisplayDriver::GREEN);
+      display.setColor(UIColor::corp_blue);
       display.setTextSize(1);
       if (_shutdown_init) {
         display.drawTextCentered(display.width() / 2, TOP_BAR_H + 14, "hibernating...");
@@ -5493,7 +5515,7 @@ public:
         }
         if (c == KEY_ENTER) {
           // Commit: apply to radio and persist
-          radio_set_tx_power(_node_prefs->tx_power_dbm);
+          radio_driver.setTxPower(_node_prefs->tx_power_dbm);
           the_mesh.savePrefs();
           _radio_edit_mode = false;
           _task->showAlert("TX power saved", 600);
@@ -5527,7 +5549,7 @@ public:
         if (c == KEY_UP || c == KEY_RIGHT) { if (_node_prefs->tx_power_dbm < TX_PWR_MAX) _node_prefs->tx_power_dbm++; return true; }
         if (c == KEY_DOWN || c == KEY_LEFT) { if (_node_prefs->tx_power_dbm > TX_PWR_MIN) _node_prefs->tx_power_dbm--; return true; }
         if (c == KEY_ENTER) {
-          radio_set_tx_power(_node_prefs->tx_power_dbm);
+          radio_driver.setTxPower(_node_prefs->tx_power_dbm);
           the_mesh.savePrefs();
           _radio_edit_mode = false;
           _task->showAlert("TX power saved", 600);
@@ -5613,7 +5635,7 @@ public:
           } break;
 #endif
           case SG_BLE:
-            if (_task->isSerialEnabled()) _task->disableSerial(); else _task->enableSerial();
+            if (_task->isBluetoothEnabled()) _task->disableBluetooth(); else _task->enableBluetooth();
             break;
           case SG_AUTOTX:
             _auto_tx_check = !_auto_tx_check; _task->_auto_tx_enabled = _auto_tx_check;
@@ -5678,7 +5700,7 @@ public:
     char tmp[16];
     display.setCursor(0, 0);
     display.setTextSize(1);
-    display.setColor(DisplayDriver::GREEN);
+    display.setColor(UIColor::corp_blue);
     sprintf(tmp, "Unread: %d", num_unread);
     display.print(tmp);
 
@@ -5697,14 +5719,14 @@ public:
 
     display.drawRect(0, 11, display.width(), 1);  // horiz line
 
-    display.setColor(DisplayDriver::YELLOW);
+    display.setColor(UIColor::title_txt);
     char filtered_origin[sizeof(p->origin)];
     display.translateUTF8ToBlocks(filtered_origin, p->origin, sizeof(filtered_origin));
     // Ellipsize: a long sender name must not wrap onto the message text below
     display.drawTextEllipsized(0, 14, display.width(), filtered_origin);
 
     display.setCursor(0, 25);
-    display.setColor(DisplayDriver::LIGHT);
+    display.setColor(UIColor::primary_txt);
     char filtered_msg[sizeof(p->msg)];
     display.translateUTF8ToBlocks(filtered_msg, p->msg, sizeof(filtered_msg));
     display.printWordWrap(filtered_msg, display.width());
@@ -5788,7 +5810,7 @@ public:
   int render(DisplayDriver& display) override {
     // Two-line text area: line 1 = prefix, line 2 = message text
     display.setTextSize(1);
-    display.setColor(DisplayDriver::GREEN);
+    display.setColor(UIColor::primary_txt);
 
     // Line 1: prefix (DM:name, #channel, or ">")
     char prefix[32];
@@ -5806,7 +5828,7 @@ public:
     display.drawTextEllipsized(0, 0, display.width(), prefix);
 
     // Line 2: message text with cursor, scrolls to show tail
-    display.setColor(DisplayDriver::YELLOW);
+    display.setColor(UIColor::title_txt);
     int avail_w = display.width() - display.getTextWidth("_");
     int start = 0;
     if (_compose_len > 0) {
@@ -5834,11 +5856,11 @@ public:
         bool selected = (r == _kb_row && c == _kb_col);
 
         if (selected) {
-          display.setColor(DisplayDriver::YELLOW);
+          display.setColor(UIColor::title_txt);
           display.fillRect(x, y, cell_w, row_h);
-          display.setColor(DisplayDriver::DARK);
+          display.setColor(UIColor::window_bkg);
         } else {
-          display.setColor(DisplayDriver::LIGHT);
+          display.setColor(UIColor::secondary_txt);
         }
 
         char ch = KB_CHARS[idx];
@@ -6036,7 +6058,7 @@ public:
     rebuildFiltered();
 
     display.setTextSize(1);
-    display.setColor(DisplayDriver::YELLOW);
+    display.setColor(UIColor::title_txt);
     char hdr[32];
     if (_gps_mode) {
       snprintf(hdr, sizeof(hdr), "-- GPS DM (%d) --", _num_filtered);
@@ -6046,7 +6068,7 @@ public:
     display.drawTextCentered(display.width() / 2, 18, hdr);
 
     if (_num_filtered == 0) {
-      display.setColor(DisplayDriver::LIGHT);
+      display.setColor(UIColor::secondary_txt);
       display.drawTextCentered(display.width() / 2, 38, "No contacts");
     } else {
       int visible = 3;
@@ -6059,11 +6081,11 @@ public:
       ContactInfo ci;
       for (int i = scroll_top; i < scroll_top + visible && i < _num_filtered; i++, y += 10) {
         if (i == _contact_sel) {
-          display.setColor(DisplayDriver::YELLOW);
+          display.setColor(UIColor::title_txt);
           display.setCursor(0, y);
           display.print(">");
         }
-        display.setColor(i == _contact_sel ? DisplayDriver::YELLOW : DisplayDriver::LIGHT);
+        display.setColor(i == _contact_sel ? UIColor::title_txt : UIColor::secondary_txt);
         if (the_mesh.getContactByIdx(_filtered[i], ci)) {
           // Ellipsize: a long name must not wrap onto the row below
           display.drawTextEllipsized(8, y, display.width() - 8, ci.name);
@@ -6129,13 +6151,13 @@ public:
     }
 
     display.setTextSize(1);
-    display.setColor(DisplayDriver::YELLOW);
+    display.setColor(UIColor::title_txt);
     char hdr[32];
     snprintf(hdr, sizeof(hdr), "-- Channels (%d) --", _num_channels);
     display.drawTextCentered(display.width() / 2, 18, hdr);
 
     if (_num_channels == 0) {
-      display.setColor(DisplayDriver::LIGHT);
+      display.setColor(UIColor::secondary_txt);
       display.drawTextCentered(display.width() / 2, 38, "No channels");
     } else {
       if (_channel_sel >= _num_channels) _channel_sel = 0;
@@ -6148,11 +6170,11 @@ public:
       int y = 30;
       for (int i = scroll_top; i < scroll_top + visible && i < _num_channels; i++, y += 10) {
         if (i == _channel_sel) {
-          display.setColor(DisplayDriver::YELLOW);
+          display.setColor(UIColor::title_txt);
           display.setCursor(0, y);
           display.print(">");
         }
-        display.setColor(i == _channel_sel ? DisplayDriver::YELLOW : DisplayDriver::LIGHT);
+        display.setColor(i == _channel_sel ? UIColor::title_txt : UIColor::secondary_txt);
         ChannelDetails cd;
         if (the_mesh.getChannel(i, cd)) {
           // Ellipsize: a long channel name must not wrap onto the row below
@@ -6240,6 +6262,7 @@ void UITask::begin(DisplayDriver* display, SensorManager* sensors, NodePrefs* no
 #ifdef PIN_BUZZER
   buzzer.begin();
   buzzer.quiet(_node_prefs->buzzer_quiet);
+  buzzer.startup();
 #endif
 
 #ifdef PIN_VIBRATION
@@ -7047,8 +7070,7 @@ void UITask::shutdown(bool restart){
   if (restart) {
     _board->reboot();
   } else {
-    _display->turnOff();
-    radio_driver.powerOff();
+    // Power off board including radio, display, GPS and components
     _board->powerOff();
   }
 }
@@ -7120,9 +7142,19 @@ void UITask::loop() {
     c = handleTripleClick(KEY_SELECT);
   }
 #endif
+#if defined(UI_HAS_ROTARY_INPUT)
+  RotaryInputEvent rotaryEv = rotary_input.poll();
+  if (c == 0 && _display != NULL && _display->isOn()) {
+    if (rotaryEv == RotaryInputEvent::Next) {
+      c = KEY_NEXT;
+    } else if (rotaryEv == RotaryInputEvent::Prev) {
+      c = KEY_PREV;
+    }
+  }
+#endif
 #if defined(PIN_USER_BTN_ANA)
   if (abs(millis() - _analogue_pin_read_millis) > 10) {
-    ev = analog_btn.check();
+    int ev = analog_btn.check();
     if (ev == BUTTON_EVENT_CLICK) {
       c = checkDisplayOn(KEY_NEXT);
     } else if (ev == BUTTON_EVENT_LONG_PRESS) {
@@ -7502,9 +7534,9 @@ void UITask::loop() {
         _display->setTextSize(1);
         int y = _display->height() / 3;
         int p = _display->height() / 32;
-        _display->setColor(DisplayDriver::DARK);
+        _display->setColor(UIColor::popup_bkg);
         _display->fillRect(p, y, _display->width() - p*2, y);
-        _display->setColor(DisplayDriver::LIGHT);  // draw box border
+        _display->setColor(UIColor::popup_txt);  // draw box border
         _display->drawRect(p, y, _display->width() - p*2, y);
         _display->drawTextCentered(_display->width() / 2, y + p*3, _alert);
         _next_refresh = _alert_expiry;   // will need refresh when alert is dismissed
@@ -7514,6 +7546,15 @@ void UITask::loop() {
       _display->endFrame();
     }
 #if AUTO_OFF_MILLIS > 0
+#ifdef KEEP_DISPLAY_ON_USB
+    // Opt-in: refresh the auto-off deadline while externally powered, so the
+    // timer counts from the moment external power is removed. Off by default
+    // because OLED panels burn in quickly; only enable for LCD targets or
+    // where the display is replaceable.
+    if (board.isExternalPowered()) {
+      _auto_off = millis() + AUTO_OFF_MILLIS;
+    }
+#endif
     if (millis() > _auto_off) {
       _display->turnOff();
     }
@@ -7528,22 +7569,18 @@ void UITask::loop() {
   if (millis() > next_batt_chck) {
     uint16_t milliVolts = getBattMilliVolts();
     if (milliVolts > 0 && milliVolts < AUTO_SHUTDOWN_MILLIVOLTS) {
-
-      // show low battery shutdown alert
-      // we should only do this for eink displays, which will persist after power loss
-      #if defined(THINKNODE_M1) || defined(LILYGO_TECHO)
-      if (_display != NULL) {
-        _display->startFrame();
-        _display->setTextSize(2);
-        _display->setColor(DisplayDriver::RED);
-        _display->drawTextCentered(_display->width() / 2, 20, "Low Battery.");
-        _display->drawTextCentered(_display->width() / 2, 40, "Shutting Down!");
-        _display->endFrame();
+      if(!board.isExternalPowered()) {
+        if (_display != NULL) {
+          _display->startFrame();
+          _display->setTextSize(2);
+          _display->setColor(UIColor::warning_txt);
+          _display->drawTextCentered(_display->width() / 2, 20, "Low Battery.");
+          _display->drawTextCentered(_display->width() / 2, 40, "Shutting Down!");
+          _display->endFrame();
+          if (_display->isEink() == false) { delay(3000); }
+        }
+        shutdown();
       }
-      #endif
-
-      shutdown();
-
     }
     next_batt_chck = millis() + 8000;
   }
@@ -7571,7 +7608,7 @@ char UITask::handleLongPress(char c) {
 }
 
 char UITask::handleDoubleClick(char c) {
-  MESH_DEBUG_PRINTLN("UITask: double click triggered");
+  MESH_DEBUG_PRINTLN("UITask: double-click triggered");
   checkDisplayOn(c);
   return c;
 }
@@ -7622,7 +7659,7 @@ bool UITask::getGPSState() {
         return !strcmp(_sensors->getSettingValue(i), "1");
       }
     }
-  } 
+  }
   return false;
 }
 
