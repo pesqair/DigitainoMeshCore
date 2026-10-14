@@ -110,6 +110,10 @@ public:
   // so 2 means "2 or more"); fills 'out' when the match is unique. The ping engine
   // uses this so a short hash prefix can't silently resolve to the wrong same-prefix node.
   int lookupUniqueContact(const uint8_t* prefix, uint8_t len, ContactInfo& out);
+  // Index of the hashtag channel `name` (e.g. "#meshwx"), matched by its derived key
+  // (sha256 of the name, 128-bit). With create, a missing channel is added to the first
+  // free slot and the channel list is saved. Returns -1 when absent (or no slot is free).
+  int findHashtagChannel(const char* name, bool create = false);
 
 protected:
   float getAirtimeBudgetFactor() const override;

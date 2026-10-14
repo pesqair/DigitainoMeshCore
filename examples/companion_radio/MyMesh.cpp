@@ -241,18 +241,21 @@ bool MyMesh::Frame::isChannelMsg() const {
 void MyMesh::addToOfflineQueue(const uint8_t frame[], int len) {
   if (offline_queue_len >= OFFLINE_QUEUE_SIZE) {
     MESH_DEBUG_PRINTLN("WARN: offline_queue is full!");
-    int pos = 0;
-    while (pos < offline_queue_len) {
-      if (offline_queue[pos].isChannelMsg()) {
-        for (int i = pos; i < offline_queue_len - 1; i++) { // delete oldest channel msg from queue
+    // Give up the oldest channel datagram first (e.g. weather broadcasts, which keep
+    // coming while no phone drains the queue), and only then the oldest channel text.
+    for (int pass = 0; pass < 2; pass++) {
+      for (int pos = 0; pos < offline_queue_len; pos++) {
+        bool victim = pass == 0 ? offline_queue[pos].buf[0] == RESP_CODE_CHANNEL_DATA_RECV
+                                : offline_queue[pos].isChannelMsg();
+        if (!victim) continue;
+        for (int i = pos; i < offline_queue_len - 1; i++) {
           offline_queue[i] = offline_queue[i + 1];
         }
-        MESH_DEBUG_PRINTLN("INFO: removed oldest channel message from queue.");
+        MESH_DEBUG_PRINTLN("INFO: removed oldest channel %s from queue.", pass == 0 ? "datagram" : "message");
         offline_queue[offline_queue_len - 1].len = len;
         memcpy(offline_queue[offline_queue_len - 1].buf, frame, len);
         return;
       }
-      pos++;
     }
     MESH_DEBUG_PRINTLN("INFO: no channel messages to remove from queue.");
   } else {
@@ -522,6 +525,31 @@ int MyMesh::sendPing(const ContactInfo& contact, uint32_t& est_timeout) {
   ui_pending_ping_tag = tag;
   ui_pending_ping_start = millis();
   return 1;  // non-zero = success (MSG_SEND_FAILED is 0)
+}
+
+int MyMesh::findHashtagChannel(const char* name, bool create) {
+  mesh::GroupChannel gc;
+  memset(&gc, 0, sizeof(gc));
+  mesh::Utils::sha256(gc.secret, 16, (const uint8_t*)name, strlen(name));
+  int idx = findChannelIdx(gc);
+  if (idx >= 0 || !create) return idx;
+
+  ChannelDetails cd;
+  for (int i = 0; i < MAX_GROUP_CHANNELS; i++) {
+    if (!getChannel(i, cd)) break;
+    bool empty = cd.name[0] == 0;
+    for (int k = 0; empty && k < (int)sizeof(cd.channel.secret); k++) {
+      if (cd.channel.secret[k] != 0) empty = false;
+    }
+    if (!empty) continue;
+    memset(&cd, 0, sizeof(cd));
+    StrHelper::strncpy(cd.name, name, sizeof(cd.name));
+    memcpy(cd.channel.secret, gc.secret, sizeof(gc.secret));
+    if (!setChannel(i, cd)) return -1;
+    saveChannels();
+    return i;
+  }
+  return -1;
 }
 
 int MyMesh::lookupUniqueContact(const uint8_t* prefix, uint8_t len, ContactInfo& out) {
@@ -813,6 +841,10 @@ void MyMesh::queueSentChannelMessage(int channel_idx, uint32_t timestamp, const 
 
 void MyMesh::onChannelDataRecv(const mesh::GroupChannel &channel, mesh::Packet *pkt, uint16_t data_type,
                                const uint8_t *data, size_t data_len) {
+#ifdef DISPLAY_CLASS
+  // On-device consumers (e.g. the MeshWX weather page) see every datagram, phone or not.
+  if (_ui) _ui->onChannelData(channel, data_type, data, data_len);
+#endif
   if (data_len > MAX_CHANNEL_DATA_LENGTH) {
     MESH_DEBUG_PRINTLN("onChannelDataRecv: dropping payload_len=%d exceeds frame limit=%d",
                        (uint32_t)data_len, (uint32_t)MAX_CHANNEL_DATA_LENGTH);

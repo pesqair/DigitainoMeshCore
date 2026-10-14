@@ -21,6 +21,9 @@
 
 #include "../AbstractUITask.h"
 #include "../NodePrefs.h"
+#if MESHWX_WEATHER
+  #include "../MeshWXClient.h"
+#endif
 #include <helpers/ContactInfo.h>
 
 class UITask : public AbstractUITask {
@@ -177,6 +180,15 @@ public:
   void toggleBuzzer();
   bool getGPSState();
   void toggleGPS();
+
+#if MESHWX_WEATHER
+  MeshWXClient _wx;              // weather from #meshwx, shown on the Weather page
+  uint32_t _wx_seen_rev = 0;
+  void onChannelData(const mesh::GroupChannel& channel, uint16_t data_type, const uint8_t* data, size_t len) override {
+    _wx.onChannelData(channel, data_type, data, len);
+  }
+  void gotoWeatherAlerts();
+#endif
 
 
   // from AbstractUITask

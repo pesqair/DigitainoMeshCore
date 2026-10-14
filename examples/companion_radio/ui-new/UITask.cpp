@@ -294,6 +294,9 @@ class HomeScreen : public UIScreen {
   enum HomePage {
     FIRST,
     MESSAGES,
+#if MESHWX_WEATHER
+    WEATHER,
+#endif
     PRESETS,
     TRACE,
     RECENT,
@@ -492,6 +495,18 @@ class HomeScreen : public UIScreen {
   bool _sig_action;
   uint8_t _sig_action_sel;
   uint8_t _sig_detail_scroll;
+
+  // Weather page state
+  uint8_t _wx_view = 0;        // WXV_* below
+  uint8_t _wx_sel = 0;         // first forecast row shown, or selected alert / setup row
+  bool _wx_detail = false;     // showing one alert
+  uint8_t _wx_detail_slot = 0;
+  uint8_t _wx_detail_event = 0, _wx_detail_office = 0;   // its identity, in case the slot is reused
+  uint16_t _wx_detail_etn = 0;
+  bool _wx_pick = false;       // picking a station code
+  char _wx_code[5] = "";
+  uint8_t _wx_pos = 0;         // letter being changed
+  bool _wx_blink = false;      // flips every render: the "!" of an alert over us
 
   // Interactive status bar
   enum StatusBarItem : uint8_t {
@@ -1263,6 +1278,9 @@ class HomeScreen : public UIScreen {
     switch (page) {
       case HomePage::FIRST:    return "Home";
       case HomePage::MESSAGES: return "Messages";
+#if MESHWX_WEATHER
+      case HomePage::WEATHER:  return "Weather";
+#endif
       case HomePage::PRESETS:  return "Quick Msg";
       case HomePage::TRACE:    return "Contacts";
       case HomePage::RECENT:   return "Recent";
@@ -1308,6 +1326,683 @@ class HomeScreen : public UIScreen {
     return true;  // consume other keys
   }
 
+#if MESHWX_WEATHER
+  // ---- Weather page (MeshWX): four views, LEFT/RIGHT between them, ENTER asks the bot ----
+  enum WeatherView : uint8_t { WXV_NOW, WXV_FORECAST, WXV_ALERTS, WXV_SETUP, WXV_COUNT };
+  static const int WX_SETUP_ROWS = 7;
+  static const int WX_SETUP_ACTIONS = 5;   // rows below these are information only
+  static const int WX_VISIBLE = 4;
+
+  // "12m", "3h", "2d"
+  static void wxSpan(char* out, size_t n, uint32_t minutes) {
+    if (minutes < 60) snprintf(out, n, "%lum", (unsigned long)minutes);
+    else if (minutes < 48 * 60) snprintf(out, n, "%luh", (unsigned long)(minutes / 60));
+    else snprintf(out, n, "%lud", (unsigned long)(minutes / 1440));
+  }
+
+  // A value for a row of the Now view, in a full and a short form. Rows switch to the
+  // short forms in rank order (lowest first) until they fit.
+  struct WxTok { char full[12]; char brief[10]; uint8_t rank; };
+
+  static void wxTok(WxTok& t, uint8_t rank, const char* full_fmt, const char* brief_fmt, int v) {
+    snprintf(t.full, sizeof(t.full), full_fmt, v);
+    snprintf(t.brief, sizeof(t.brief), brief_fmt, v);
+    t.rank = rank;
+  }
+
+  static void wxFitRow(char* out, size_t n, const WxTok* t, int count) {
+    const int row_chars = 21;   // 128 px of the 6 px font
+    out[0] = 0;
+    for (int k = 0; k <= 3; k++) {
+      int len = 0;
+      out[0] = 0;
+      for (int i = 0; i < count && len < (int)n - 1; i++) {
+        const char* v = t[i].rank < k ? t[i].brief : t[i].full;
+        if (v[0]) len += snprintf(out + len, n - len, "%s%s", len ? " " : "", v);
+      }
+      if (len <= row_chars) return;
+    }
+  }
+
+  // Local "HH:MM" of a Unix-minutes time
+  void wxClock(char* out, size_t n, uint32_t umin) const {
+    int32_t m = (int32_t)(umin % 1440) + _gmt_offset * 60;
+    m = ((m % 1440) + 1440) % 1440;
+    snprintf(out, n, "%02d:%02d", (int)(m / 60), (int)(m % 60));
+  }
+
+  // Local day number (days since 1970-01-01) of a Unix-minutes time
+  int32_t wxLocalDay(uint32_t umin) const {
+    int64_t secs = (int64_t)umin * 60 + (int64_t)_gmt_offset * 3600;
+    return (int32_t)(secs >= 0 ? secs / 86400 : (secs - 86399) / 86400);
+  }
+
+  static const char* wxWeekday(int32_t day) {
+    static const char* const names[7] = { "Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed" };  // day 0 was a Thursday
+    return names[((day % 7) + 7) % 7];
+  }
+
+  // Number of positions UP/DOWN can move through in the current view.
+  int wxRowCount() {
+    MeshWXClient& wx = _task->_wx;
+    switch (_wx_view) {
+      case WXV_FORECAST: {
+        const MeshWXClient::ForecastState& f = wx.forecast();
+        if (!f.valid || f.fc.count <= WX_VISIBLE) return f.valid ? 1 : 0;
+        return f.fc.count - WX_VISIBLE + 1;   // scroll positions
+      }
+      case WXV_ALERTS: {
+        uint8_t idx[MeshWXClient::MAX_WARNINGS];
+        return wx.listWarnings(idx, false);
+      }
+      case WXV_SETUP: return WX_SETUP_ROWS;
+      default: return 0;
+    }
+  }
+
+  // One line for the home dashboard: an alert covering us, else the weather here.
+  // Returns true for an alert.
+  bool wxDashLine(char* out, size_t n, bool blink = true) {
+    MeshWXClient& wx = _task->_wx;
+    uint8_t idx[MeshWXClient::MAX_WARNINGS];
+    if (wx.listWarnings(idx, true) > 0) {
+      const MeshWXClient::WarnSlot& s = wx.warnSlot(idx[0]);
+      char t[12] = "";
+      if (wx.timeValid() && s.expires_min > wx.nowMin()) wxSpan(t, sizeof(t), s.expires_min - wx.nowMin());
+      snprintf(out, n, "%c %s %s", (_wx_blink || !blink) ? '!' : ' ', meshwx::eventShortName(s.event), t);
+      return true;
+    }
+    const MeshWXClient::ObsState& o = wx.obs();
+    if (o.valid) {
+      // as many of these as fit on the row, most important first
+      const meshwx::ObsStation& st = o.st;
+      int len = 0;
+      out[0] = 0;
+      auto add = [&](const char* tok) {
+        int tl = strlen(tok);
+        if (tl == 0 || len + (len ? 1 : 0) + tl > 21 || len + tl + 2 > (int)n) return;
+        if (len) out[len++] = ' ';
+        memcpy(out + len, tok, tl);
+        len += tl;
+        out[len] = 0;
+      };
+      char part[16];
+      if (st.temp_f != meshwx::TEMP_UNKNOWN) { snprintf(part, sizeof(part), "%d\xF8", st.temp_f); add(part); }
+      add(meshwx::skyShort(st.sky));
+      if (st.wind_mph == 0) {
+        add("Calm");
+      } else if (st.wind_mph != meshwx::U8_UNKNOWN) {
+        if (st.gust_mph) snprintf(part, sizeof(part), "%s%ug%u", meshwx::compassLabel(st.wind_dir), st.wind_mph, st.gust_mph);
+        else snprintf(part, sizeof(part), "%s%u", meshwx::compassLabel(st.wind_dir), st.wind_mph);
+        add(part);
+      }
+      char icao[5];
+      meshwx::stationIcao(st.station, icao);
+      add(icao);
+      return false;
+    }
+    const MeshWXClient::ForecastState& F = wx.forecast();
+    if (F.valid && F.fc.count > 0) {
+      const meshwx::ForecastPeriod& pd = F.fc.p[0];
+      char hi[6] = "--", lo[6] = "--";
+      if (pd.high_f != meshwx::FC_TEMP_UNKNOWN) snprintf(hi, sizeof(hi), "%d", pd.high_f);
+      if (pd.low_f != meshwx::FC_TEMP_UNKNOWN) snprintf(lo, sizeof(lo), "%d", pd.low_f);
+      snprintf(out, n, "Fcst %s/%s %s", hi, lo, meshwx::skyShort(pd.cond & 0x0F));
+    } else {
+      snprintf(out, n, "%s", wx.hasChannel() ? "Weather: no data" : "Weather: add #meshwx");
+    }
+    return false;
+  }
+
+  void wxRefresh() {
+    switch (_task->_wx.refresh()) {
+      case MeshWXClient::REFRESH_STARTED:    _task->notify(UIEventType::ack); break;
+      case MeshWXClient::REFRESH_BUSY:       _task->showAlert("Already asking", 800); break;
+      case MeshWXClient::REFRESH_NO_CHANNEL: _task->showAlert("Add #meshwx first", 1200); break;
+      case MeshWXClient::REFRESH_NO_CLOCK:   _task->showAlert("Clock not set", 1200); break;
+      case MeshWXClient::REFRESH_FRESH:      _task->showAlert("Already up to date", 1000); break;
+    }
+  }
+
+  // Age of something, right-aligned on the header row
+  void wxHeaderAge(DisplayDriver& display, uint32_t since_min, bool stale_marks) {
+    MeshWXClient& wx = _task->_wx;
+    if (!wx.timeValid()) return;
+    uint32_t now = wx.nowMin();
+    char t[12], buf[16];
+    wxSpan(t, sizeof(t), now > since_min ? now - since_min : 0);
+    snprintf(buf, sizeof(buf), stale_marks ? "old %s" : "%s ago", t);
+    display.drawTextRightAlign(display.width() - 1, TOP_BAR_H, buf);
+  }
+
+  void wxEmpty(DisplayDriver& display, const char* what) {
+    MeshWXClient& wx = _task->_wx;
+    int cx = display.width() / 2;
+    display.setColor(UIColor::title_txt);
+    if (!wx.hasChannel()) {
+      display.drawTextCentered(cx, TOP_BAR_H + 8, "No #meshwx channel");
+      display.setColor(UIColor::secondary_txt);
+      display.drawTextCentered(cx, TOP_BAR_H + 22, "Add it in Setup >");
+      return;
+    }
+    display.drawTextCentered(cx, TOP_BAR_H + 8, what);
+    display.setColor(UIColor::secondary_txt);
+    display.drawTextCentered(cx, TOP_BAR_H + 22, "ENTER: ask the bot");
+    if (!wx.hasLocation()) display.drawTextCentered(cx, TOP_BAR_H + 32, "(no position yet)");
+  }
+
+  void renderWxNow(DisplayDriver& display) {
+    MeshWXClient& wx = _task->_wx;
+    const MeshWXClient::ObsState& o = wx.obs();
+    if (!o.valid) { wxEmpty(display, "No weather yet"); return; }
+    const meshwx::ObsStation& s = o.st;
+    char buf[40];
+
+    // header: station, how far, how old
+    char icao[5];
+    meshwx::stationIcao(s.station, icao);
+    float km = wx.obsDistanceKm();
+    if (km >= 0) snprintf(buf, sizeof(buf), "%s %dkm", icao, (int)(km + 0.5f));
+    else snprintf(buf, sizeof(buf), "%s", icao);
+    display.setColor(UIColor::secondary_txt);
+    display.setCursor(0, TOP_BAR_H);
+    display.print(buf);
+    wxHeaderAge(display, o.report_min, wx.timeValid() && wx.nowMin() > o.report_min + 120);
+
+    // temperature, large
+    display.setColor(UIColor::primary_txt);
+    display.setTextSize(2);
+    if (s.temp_f != meshwx::TEMP_UNKNOWN) snprintf(buf, sizeof(buf), "%d\xF8", s.temp_f);
+    else snprintf(buf, sizeof(buf), "--");
+    display.setCursor(0, TOP_BAR_H + 11);
+    display.print(buf);
+    display.setTextSize(1);
+
+    // wind and sky beside it
+    const int x = 54;
+    if (s.wind_mph == meshwx::U8_UNKNOWN) snprintf(buf, sizeof(buf), "Wind --");
+    else if (s.wind_mph == 0) snprintf(buf, sizeof(buf), "Calm");
+    else if (s.gust_mph) snprintf(buf, sizeof(buf), "%s %ug%u", meshwx::compassLabel(s.wind_dir), s.wind_mph, s.gust_mph);
+    else snprintf(buf, sizeof(buf), "%s %umph", meshwx::compassLabel(s.wind_dir), s.wind_mph);
+    display.drawTextEllipsized(x, TOP_BAR_H + 11, display.width() - x, buf);
+    display.drawTextEllipsized(x, TOP_BAR_H + 20, display.width() - x, meshwx::skyLabel(s.sky));
+
+    // feels-like, humidity, dewpoint, pressure, visibility: two rows of 21 characters,
+    // each value in its full form ("Dew 72") unless the row needs short ones ("Dp72")
+    WxTok t[3];
+    int nt = 0;
+    bool feels = s.feels_delta_f != 0 && s.temp_f != meshwx::TEMP_UNKNOWN;
+    if (feels) wxTok(t[nt++], 1, "Feels %d", "FL%d", s.temp_f + s.feels_delta_f);
+    if (s.humidity != meshwx::U8_UNKNOWN) wxTok(t[nt++], 0, "RH %d%%", "RH%d%%", s.humidity);
+    if (!feels && s.dewpoint_f != meshwx::TEMP_UNKNOWN) wxTok(t[nt++], 1, "Dew %d", "Dp%d", s.dewpoint_f);
+    wxFitRow(buf, sizeof(buf), t, nt);
+    display.setColor(UIColor::secondary_txt);
+    display.drawTextEllipsized(0, TOP_BAR_H + 30, display.width(), buf);
+
+    nt = 0;
+    if (feels && s.dewpoint_f != meshwx::TEMP_UNKNOWN) wxTok(t[nt++], 1, "Dew %d", "Dp%d", s.dewpoint_f);
+    if (s.pressure != meshwx::U8_UNKNOWN) {
+      int hund = 2900 + s.pressure;   // inHg x 100
+      WxTok& pt = t[nt++];
+      snprintf(pt.full, sizeof(pt.full), "%d.%02din", hund / 100, hund % 100);
+      snprintf(pt.brief, sizeof(pt.brief), "%d.%02d", hund / 100, hund % 100);
+      pt.rank = 0;
+    }
+    if (s.vis_mi == 0) {
+      WxTok& vt = t[nt++];
+      snprintf(vt.full, sizeof(vt.full), "Vis <1mi");
+      snprintf(vt.brief, sizeof(vt.brief), "V<1mi");
+      vt.rank = 2;
+    } else if (s.vis_mi != meshwx::U8_UNKNOWN) {
+      wxTok(t[nt++], 2, "Vis %dmi", "V%dmi", s.vis_mi);
+    }
+    wxFitRow(buf, sizeof(buf), t, nt);
+    display.drawTextEllipsized(0, TOP_BAR_H + 40, display.width(), buf);
+  }
+
+  void renderWxForecast(DisplayDriver& display) {
+    MeshWXClient& wx = _task->_wx;
+    const MeshWXClient::ForecastState& F = wx.forecast();
+    if (!F.valid) { wxEmpty(display, "No forecast yet"); return; }
+    const meshwx::Forecast& f = F.fc;
+    char buf[40];
+
+    float km = wx.forecastDistanceKm();
+    if (km >= 0) snprintf(buf, sizeof(buf), "Forecast %dkm", (int)(km + 0.5f));
+    else snprintf(buf, sizeof(buf), "Forecast");
+    display.setColor(UIColor::secondary_txt);
+    display.setCursor(0, TOP_BAR_H);
+    display.print(buf);
+    wxHeaderAge(display, f.issued_min, wx.timeValid() && wx.nowMin() > f.issued_min + 12 * 60);
+
+    // This bot sends whole days. A later one may send day and night periods (odd
+    // `first`, or one temperature always missing): then show one period per row.
+    bool half = (f.first & 1) != 0;
+    if (!half && f.count >= 3) {   // two entries can both be window edges
+      half = true;
+      for (int i = 0; i < f.count && half; i++) {
+        bool one_missing = (f.p[i].high_f == meshwx::FC_TEMP_UNKNOWN) != (f.p[i].low_f == meshwx::FC_TEMP_UNKNOWN);
+        if (!one_missing) half = false;
+      }
+    }
+
+    int max_sel = f.count > WX_VISIBLE ? f.count - WX_VISIBLE : 0;
+    if (_wx_sel > max_sel) _wx_sel = max_sel;
+    int32_t day0 = wxLocalDay(f.issued_min);
+    int32_t today = wx.timeValid() ? wxLocalDay(wx.nowMin()) : -1;
+    for (int r = 0; r < WX_VISIBLE && _wx_sel + r < f.count; r++) {
+      int i = _wx_sel + r;
+      const meshwx::ForecastPeriod& pd = f.p[i];
+      int id = half ? f.first + i : f.first + 2 * i;   // half-day period id
+      int32_t day = day0 + id / 2;
+      const char* dname = day == today ? "Tdy" : wxWeekday(day);
+
+      char temps[12];
+      if (half) {
+        int8_t v = pd.high_f != meshwx::FC_TEMP_UNKNOWN ? pd.high_f : pd.low_f;
+        const char* hl = (id & 1) ? "Lo" : "Hi";
+        if (v == meshwx::FC_TEMP_UNKNOWN) snprintf(temps, sizeof(temps), "%s  --", hl);
+        else snprintf(temps, sizeof(temps), "%s %3d", hl, v);
+      } else {
+        char hi[6], lo[6];
+        if (pd.high_f == meshwx::FC_TEMP_UNKNOWN) snprintf(hi, sizeof(hi), "--"); else snprintf(hi, sizeof(hi), "%d", pd.high_f);
+        if (pd.low_f == meshwx::FC_TEMP_UNKNOWN) snprintf(lo, sizeof(lo), "--"); else snprintf(lo, sizeof(lo), "%d", pd.low_f);
+        snprintf(temps, sizeof(temps), "%3s/%-3s", hi, lo);
+      }
+      char pop[6] = "";
+      if (pd.pop != meshwx::U8_UNKNOWN) snprintf(pop, sizeof(pop), "%u%%", pd.pop);
+      const char* cond = (pd.cond & 0x10) ? "Tstm" : (pd.cond & 0x20) ? "Wntr" : (pd.cond & 0x40) ? "Wind"
+                       : (pd.cond & 0x80) ? "Fog" : meshwx::skyShort(pd.cond & 0x0F);
+      snprintf(buf, sizeof(buf), "%s %s %4s %s", dname, temps, pop, cond);
+      display.setColor(UIColor::primary_txt);
+      display.drawTextEllipsized(0, TOP_BAR_H + 10 + r * 10, display.width(), buf);
+    }
+  }
+
+  void renderWxAlerts(DisplayDriver& display) {
+    MeshWXClient& wx = _task->_wx;
+    uint8_t idx[MeshWXClient::MAX_WARNINGS];
+    int n = wx.listWarnings(idx, false);
+    int mine = 0;
+    for (int i = 0; i < n; i++) if (wx.warnSlot(idx[i]).affects) mine++;
+    char buf[40], t[12];
+
+    display.setColor(UIColor::secondary_txt);
+    if (mine) snprintf(buf, sizeof(buf), "Alerts: %d here", mine);
+    else snprintf(buf, sizeof(buf), "Alerts");
+    display.setCursor(0, TOP_BAR_H);
+    display.print(buf);
+    if (n > mine) {
+      snprintf(buf, sizeof(buf), "+%d near", n - mine);
+      display.drawTextRightAlign(display.width() - 1, TOP_BAR_H, buf);
+    }
+
+    if (n == 0) {
+      int cx = display.width() / 2;
+      display.setColor(UIColor::title_txt);
+      display.drawTextCentered(cx, TOP_BAR_H + 14, "No alerts");
+      display.setColor(UIColor::secondary_txt);
+      unsigned long ms = wx.lastWarnRefreshMs();
+      if (ms) {
+        wxSpan(t, sizeof(t), (millis() - ms) / 60000);
+        snprintf(buf, sizeof(buf), "checked %s ago", t);
+      } else {
+        snprintf(buf, sizeof(buf), "ENTER: ask the bot");
+      }
+      display.drawTextCentered(cx, TOP_BAR_H + 28, buf);
+      return;
+    }
+
+    if (_wx_sel >= n) _wx_sel = n - 1;
+    int scroll = _wx_sel >= WX_VISIBLE ? _wx_sel - WX_VISIBLE + 1 : 0;
+    bool blink_on = _wx_blink;
+    for (int r = 0; r < WX_VISIBLE && scroll + r < n; r++) {
+      int i = scroll + r;
+      const MeshWXClient::WarnSlot& s = wx.warnSlot(idx[i]);
+      int y = TOP_BAR_H + 10 + r * 10;
+      bool selected = i == _wx_sel && !_sb_active;
+      display.setColor(selected ? UIColor::title_txt : (s.affects ? UIColor::primary_txt : UIColor::secondary_txt));
+      if (selected) { display.setCursor(0, y); display.print(">"); }
+      if (s.affects) {
+        // a warning over us blinks; a watch or advisory over us is marked steadily
+        bool is_warning = meshwx::eventSignificance(s.event) == 'W';
+        if (is_warning) _needs_fast_refresh = true;
+        if (!is_warning || blink_on) { display.setCursor(6, y); display.print("!"); }
+      }
+      t[0] = 0;
+      if (wx.timeValid() && s.expires_min > wx.nowMin()) wxSpan(t, sizeof(t), s.expires_min - wx.nowMin());
+      int tw = display.getTextWidth(t);
+      display.drawTextEllipsized(12, y, display.width() - 12 - tw - 4, meshwx::eventShortName(s.event));
+      display.drawTextRightAlign(display.width() - 1, y, t);
+    }
+  }
+
+  void renderWxAlertDetail(DisplayDriver& display) {
+    static meshwx::Warning w;   // too big for the stack
+    MeshWXClient& wx = _task->_wx;
+    const MeshWXClient::WarnSlot& s = wx.warnSlot(_wx_detail_slot);
+    if (s.event != _wx_detail_event || s.office != _wx_detail_office || s.etn != _wx_detail_etn ||
+        !wx.decodeWarnSlot(_wx_detail_slot, w)) {   // it ended, or its slot went to another one
+      _wx_detail = false;
+      return;
+    }
+    char buf[48], t[12], c[8];
+    bool tv = wx.timeValid();
+    uint32_t now = wx.nowMin();
+    int y = TOP_BAR_H;
+
+    display.setColor(UIColor::title_txt);
+    display.drawTextEllipsized(0, y, display.width(), meshwx::eventShortName(s.event));
+    y += 10;
+
+    if (tv && w.begins_min > now) {   // a watch issued ahead of time
+      wxClock(c, sizeof(c), w.begins_min);
+      wxSpan(t, sizeof(t), w.begins_min - now);
+      snprintf(buf, sizeof(buf), "From %s (in %s)", c, t);
+    } else {
+      wxClock(c, sizeof(c), s.expires_min);
+      if (tv && s.expires_min > now) {
+        wxSpan(t, sizeof(t), s.expires_min - now);
+        snprintf(buf, sizeof(buf), "Until %s (%s)", c, t);
+      } else {
+        snprintf(buf, sizeof(buf), "Until %s", c);
+      }
+    }
+    display.setColor(UIColor::primary_txt);
+    display.drawTextEllipsized(0, y, display.width(), buf);
+    y += 10;
+
+    if (w.issued_min) {
+      wxClock(c, sizeof(c), w.issued_min);
+      snprintf(buf, sizeof(buf), "Issued %s by %s", c, meshwx::officeCode(s.office));
+    } else {
+      snprintf(buf, sizeof(buf), "Issued by %s", meshwx::officeCode(s.office));
+    }
+    display.setColor(UIColor::secondary_txt);
+    display.drawTextEllipsized(0, y, display.width(), buf);
+    y += 10;
+
+    static const char* const tornado[4] = { "", "Tornado possible", "Tornado: radar", "TORNADO SEEN" };
+    static const char* const damage[4] = { "", "Considerable dmg", "CATASTROPHIC", "" };
+    int p = 0;
+    buf[0] = 0;
+    if (w.tornadoTag()) p += snprintf(buf + p, sizeof(buf) - p, "%s ", tornado[w.tornadoTag()]);
+    if (w.floodDamageTag()) p += snprintf(buf + p, sizeof(buf) - p, "%s ", damage[w.floodDamageTag()]);
+    if (w.hail_qin) p += snprintf(buf + p, sizeof(buf) - p, "Hail %.2fin ", w.hail_qin / 4.0f);
+    if (w.wind_mph) snprintf(buf + p, sizeof(buf) - p, "%umph", w.wind_mph);
+    display.setColor(UIColor::primary_txt);
+    display.drawTextEllipsized(0, y, display.width(), buf);
+    y += 10;
+
+    if (s.affects) snprintf(buf, sizeof(buf), "%s", w.poly_n >= 3 ? "You are inside it" : "Covers your area");
+    else snprintf(buf, sizeof(buf), "%s", s.via_request ? "Near you" : "In the bot's area");
+    display.setColor(s.affects ? UIColor::title_txt : UIColor::secondary_txt);
+    display.drawTextEllipsized(0, y, display.width(), buf);
+  }
+
+  void wxSetupRow(int i, char* buf, size_t n) {
+    MeshWXClient& wx = _task->_wx;
+    char b[16], icao[5] = "";
+    switch (i) {
+      case 0:
+        snprintf(buf, n, "Location: %s", wx.fixedStation() ? "Station" : "GPS");
+        break;
+      case 1:
+        if (wx.fixedStation()) {
+          meshwx::stationIcao(wx.pickedStation(), icao);
+          snprintf(buf, n, "Station: %s", icao);
+        } else if (wx.nearestStationIdx() >= 0) {
+          meshwx::stationIcao((uint16_t)wx.nearestStationIdx(), icao);
+          snprintf(buf, n, "Station: auto %s", icao);
+        } else {
+          snprintf(buf, n, "Station: pick...");
+        }
+        break;
+      case 2:
+        if (wx.botPref() != meshwx::BOT_ANY) {
+          wx.botLabel(wx.botPref(), b, sizeof(b));
+          snprintf(buf, n, "Bot: %s", b);
+        } else if (wx.activeBot() != meshwx::BOT_ANY) {
+          wx.botLabel(wx.activeBot(), b, sizeof(b));
+          snprintf(buf, n, "Bot: Auto (%s)", b);
+        } else {
+          snprintf(buf, n, "Bot: Auto (none yet)");
+        }
+        break;
+      case 3: {
+        static const char* const modes[3] = { "Off", "Warnings", "Warn+Watch" };
+        snprintf(buf, n, "Alerts: %s", modes[wx.alertsPref() % 3]);
+      } break;
+      case 4:
+        snprintf(buf, n, "%s", wx.hasChannel() ? "#meshwx: joined" : "#meshwx: ENTER=add");
+        break;
+      case 5:
+        if (wx.hasLocation()) {
+          const char* src = wx.fixedStation() ? "Stn" : wx.locationFromGps() ? "GPS" : "Pos";
+          snprintf(buf, n, "%s %.2f,%.2f", src, wx.lat(), wx.lon());
+        } else {
+          snprintf(buf, n, "Pos: none yet");
+        }
+        break;
+      case 6: {
+        char z[7] = "", c[7] = "";
+        if (wx.zoneCount()) meshwx::formatUgc(wx.zone(0), z);
+        if (wx.countyCount()) meshwx::formatUgc(wx.county(0), c);
+        if (z[0] || c[0]) snprintf(buf, n, "Area %s %s", z, c);
+        else snprintf(buf, n, "Area: unknown");
+      } break;
+      default:
+        buf[0] = 0;
+    }
+  }
+
+  // ---- station picker: the code is always a real station, because each letter only
+  //      cycles through the letters some station has there after the ones before it ----
+  void wxPickOpen() {
+    MeshWXClient& wx = _task->_wx;
+    int idx = wx.fixedStation() ? (int)wx.pickedStation() : wx.nearestStationIdx();
+    if (idx < 0 && wx.pickedStation() < meshwx::STATION_COUNT) idx = wx.pickedStation();
+    if (idx < 0) idx = 0;
+    meshwx::stationIcao((uint16_t)idx, _wx_code);
+    _wx_pos = 1;   // most codes in the table start with K
+    _wx_pick = true;
+  }
+
+  // After letter `from - 1` changed, keep the rest of the code a real station.
+  void wxPickFix(int from) {
+    char opts[40];
+    for (int q = from; q < 4; q++) {
+      if (q > 0 && _wx_code[q - 1] == 0) { _wx_code[q] = 0; continue; }
+      int n = meshwx::stationNextChars(_wx_code, q, opts, sizeof(opts));
+      if (n == 0) { _wx_code[q] = 0; continue; }
+      if (memchr(opts, _wx_code[q], n) == NULL) _wx_code[q] = opts[0];
+    }
+    _wx_code[4] = 0;
+  }
+
+  void wxPickStep(int dir) {
+    char opts[40];
+    int n = meshwx::stationNextChars(_wx_code, _wx_pos, opts, sizeof(opts));
+    if (n <= 1) return;
+    int k = 0;
+    while (k < n && opts[k] != _wx_code[_wx_pos]) k++;
+    k = (k >= n) ? 0 : (k + dir + n) % n;
+    _wx_code[_wx_pos] = opts[k];
+    wxPickFix(_wx_pos + 1);
+  }
+
+  bool handleWxPickKey(char c) {
+    if (c == KEY_UP) wxPickStep(1);
+    else if (c == KEY_DOWN) wxPickStep(-1);
+    else if (c == KEY_LEFT) { if (_wx_pos > 0) _wx_pos--; }
+    else if (c == KEY_RIGHT) { if (_wx_pos < 3 && _wx_code[_wx_pos + 1] != 0) _wx_pos++; }
+    else if (c == KEY_CANCEL) _wx_pick = false;
+    else if (c == KEY_ENTER) {
+      int idx = meshwx::findStation(_wx_code);
+      if (idx >= 0) {
+        _task->_wx.pickStation((uint16_t)idx);
+        char a[24];
+        snprintf(a, sizeof(a), "Station: %s", _wx_code);
+        _task->showAlert(a, 1000);
+      }
+      _wx_pick = false;
+    }
+    return true;
+  }
+
+  void renderWxPicker(DisplayDriver& display) {
+    char buf[24];
+    display.setColor(UIColor::secondary_txt);
+    display.setCursor(0, TOP_BAR_H);
+    display.print("Pick a station");
+    // how far it is from where the GPS (or saved position) puts us
+    int idx = meshwx::findStation(_wx_code);
+    float slat, slon;
+    if (idx >= 0 && (sensors.node_lat != 0 || sensors.node_lon != 0) && meshwx::stationPos(idx, slat, slon)) {
+      float km = meshwx::distanceKm((float)sensors.node_lat, (float)sensors.node_lon, slat, slon);
+      snprintf(buf, sizeof(buf), "%dkm", (int)(km + 0.5f));
+      display.drawTextRightAlign(display.width() - 1, TOP_BAR_H, buf);
+    }
+
+    // the code, large, the letter being changed underlined
+    const int pitch = 18;
+    int x0 = (display.width() - 4 * pitch) / 2 + 3;
+    display.setColor(UIColor::primary_txt);
+    display.setTextSize(2);
+    for (int i = 0; i < 4; i++) {
+      char ch[2] = { _wx_code[i] ? _wx_code[i] : ' ', 0 };
+      display.setCursor(x0 + i * pitch, TOP_BAR_H + 12);
+      display.print(ch);
+    }
+    display.setTextSize(1);
+    display.fillRect(x0 + _wx_pos * pitch, TOP_BAR_H + 29, 11, 2);
+
+    int cx = display.width() / 2;
+    display.setColor(UIColor::secondary_txt);
+    display.drawTextCentered(cx, TOP_BAR_H + 33, "^v letter  <> move");
+    display.drawTextCentered(cx, TOP_BAR_H + 42, "ENTER use BACK quit");
+  }
+
+  void renderWxSetup(DisplayDriver& display) {
+    char buf[40];
+    display.setColor(UIColor::secondary_txt);
+    display.setCursor(0, TOP_BAR_H);
+    display.print("Setup");
+    if (_wx_sel >= WX_SETUP_ROWS) _wx_sel = WX_SETUP_ROWS - 1;
+    int scroll = _wx_sel >= WX_VISIBLE ? _wx_sel - WX_VISIBLE + 1 : 0;
+    for (int r = 0; r < WX_VISIBLE && scroll + r < WX_SETUP_ROWS; r++) {
+      int i = scroll + r;
+      int y = TOP_BAR_H + 10 + r * 10;
+      bool selected = i == _wx_sel && !_sb_active;
+      display.setColor(selected ? UIColor::title_txt : (i < WX_SETUP_ACTIONS ? UIColor::primary_txt : UIColor::secondary_txt));
+      if (selected) { display.setCursor(0, y); display.print(">"); }
+      wxSetupRow(i, buf, sizeof(buf));
+      display.drawTextEllipsized(8, y, display.width() - 8, buf);
+    }
+  }
+
+  void renderWeather(DisplayDriver& display) {
+    MeshWXClient& wx = _task->_wx;
+    display.setTextSize(1);
+    if (_wx_pick) { renderWxPicker(display); return; }
+    if (_wx_detail) { renderWxAlertDetail(display); return; }
+
+    switch (_wx_view) {
+      case WXV_NOW:      renderWxNow(display); break;
+      case WXV_FORECAST: renderWxForecast(display); break;
+      case WXV_ALERTS:   renderWxAlerts(display); break;
+      default:           renderWxSetup(display); break;
+    }
+
+    if (wx.busy()) {   // request progress takes the bottom row
+      char buf[32];
+      wx.progress(buf, sizeof(buf));
+      display.setColor(UIColor::window_bkg);
+      display.fillRect(0, TOP_BAR_H + 39, display.width(), 11);
+      display.setColor(UIColor::title_txt);
+      display.drawTextEllipsized(0, TOP_BAR_H + 40, display.width(), buf);
+      _needs_fast_refresh = true;
+    }
+
+    // which of the four views this is: a short bar under the bottom row
+    int seg = display.width() / WXV_COUNT;
+    display.setColor(UIColor::secondary_txt);
+    display.fillRect(_wx_view * seg + 2, display.height() - 1, seg - 4, 1);
+  }
+
+  bool handleWeatherKey(char c) {
+    MeshWXClient& wx = _task->_wx;
+    if (_wx_pick) return handleWxPickKey(c);
+    if (_wx_detail) {
+      if (c == KEY_CANCEL || c == KEY_ENTER) _wx_detail = false;
+      return true;
+    }
+    if (c == KEY_CANCEL) {
+      _page_active = false;
+      return true;
+    }
+    if (c == KEY_LEFT || c == KEY_RIGHT) {
+      _wx_view = (_wx_view + (c == KEY_RIGHT ? 1 : WXV_COUNT - 1)) % WXV_COUNT;
+      _wx_sel = 0;
+      return true;
+    }
+    if (c == KEY_UP) {
+      if (_wx_sel > 0) _wx_sel--;
+      else enterStatusBar();
+      return true;
+    }
+    if (c == KEY_DOWN) {
+      if (_wx_sel + 1 < wxRowCount()) _wx_sel++;
+      else enterStatusBar();
+      return true;
+    }
+    if (c == KEY_ENTER) {
+      if (_wx_view == WXV_ALERTS) {
+        uint8_t idx[MeshWXClient::MAX_WARNINGS];
+        int n = wx.listWarnings(idx, false);
+        if (n > 0) {
+          if (_wx_sel >= n) _wx_sel = n - 1;
+          const MeshWXClient::WarnSlot& ws = wx.warnSlot(idx[_wx_sel]);
+          _wx_detail_slot = idx[_wx_sel];
+          _wx_detail_event = ws.event;
+          _wx_detail_office = ws.office;
+          _wx_detail_etn = ws.etn;
+          _wx_detail = true;
+          return true;
+        }
+      } else if (_wx_view == WXV_SETUP) {
+        switch (_wx_sel) {
+          case 0:   // GPS <-> the picked station (pick one first if there is none)
+            if (wx.fixedStation()) {
+              wx.setFixedStation(false);
+              _task->showAlert("Following GPS", 1000);
+            } else if (wx.pickedStation() < meshwx::STATION_COUNT) {
+              wx.setFixedStation(true);
+              char icao[5], a[24];
+              meshwx::stationIcao(wx.pickedStation(), icao);
+              snprintf(a, sizeof(a), "Station: %s", icao);
+              _task->showAlert(a, 1000);
+            } else {
+              wxPickOpen();
+            }
+            break;
+          case 1: wxPickOpen(); break;
+          case 2: wx.cycleBotPref(); break;
+          case 3: wx.cycleAlertsPref(); break;
+          case 4:
+            if (!wx.hasChannel()) _task->showAlert(wx.addChannel() ? "#meshwx added" : "No free channel", 1200);
+            break;
+          default: break;
+        }
+        return true;
+      }
+      wxRefresh();
+      return true;
+    }
+    return true;
+  }
+#endif
+
 public:
   HomeScreen(UITask* task, mesh::RTCClock* rtc, SensorManager* sensors, NodePrefs* node_prefs)
      : _task(task), _rtc(rtc), _sensors(sensors), _node_prefs(node_prefs), _page(0),
@@ -1333,7 +2028,7 @@ public:
            _ct_telem_done || _ct_status_pending || _ct_status_done ||
            _ct_ping_pending || _ct_ping_done ||
            _ct_gps_pending || _ct_gps_done || _ct_gps_no_fix ||
-           _preset_target_choosing || _preset_edit_mode || _scan_action || _sig_action;
+           _preset_target_choosing || _preset_edit_mode || _scan_action || _sig_action || _wx_detail || _wx_pick;
   }
 
   bool isInSubState() const {
@@ -1342,7 +2037,7 @@ public:
            _ct_telem_done || _ct_status_pending || _ct_status_done ||
            _ct_ping_pending || _ct_ping_done ||
            _ct_gps_pending || _ct_gps_done || _ct_gps_no_fix ||
-           _preset_target_choosing || _preset_edit_mode || _scan_action || _sig_action;
+           _preset_target_choosing || _preset_edit_mode || _scan_action || _sig_action || _wx_detail || _wx_pick;
   }
 
   void enterStatusBar() {
@@ -1363,6 +2058,9 @@ public:
       case TRACE: _ct_sel = 0; break;
       case PACKETS: _pkt_sel = 0; break;
       case NEARBY: _scan_sel = 0; break;
+#if MESHWX_WEATHER
+      case WEATHER: _wx_sel = 0; break;
+#endif
       default: break;
     }
   }
@@ -1376,6 +2074,9 @@ public:
       case TRACE: _ct_sel = _ct_count > 0 ? _ct_count - 1 : 0; break;
       case PACKETS: _pkt_sel = _task->_pkt_log_count > 0 ? _task->_pkt_log_count - 1 : 0; break;
       case NEARBY: _scan_sel = _scan_count > 0 ? _scan_count - 1 : 0; break;
+#if MESHWX_WEATHER
+      case WEATHER: { int r = wxRowCount(); _wx_sel = r > 0 ? r - 1 : 0; } break;
+#endif
       default: break;
     }
   }
@@ -1482,6 +2183,7 @@ public:
     display.fillRect(0, 0, display.width(), 12);
     char tmp[80];
     _needs_fast_refresh = false;
+    _wx_blink = !_wx_blink;
     display.setTextSize(1);
     display.setColor(UIColor::primary_txt);
 
@@ -1551,72 +2253,53 @@ public:
         }
       }
 
-      // Row 3: Battery voltage and percentage
+      // Row 3: battery and unread messages
       {
         uint16_t mv = _task->getBattMilliVoltsAvg();
-        float volts = (float)mv / 1000.0f;
         int pct = lipoBattPercent(mv);   // LiPo curve, not a linear map
-        snprintf(tmp, sizeof(tmp), "Batt: %.2fV %d%%", volts, pct);
+        snprintf(tmp, sizeof(tmp), "%.2fV %d%%  Msg:%d", (float)mv / 1000.0f, pct, _task->getMsgCount());
         display.setColor(UIColor::primary_txt);
         display.drawTextCentered(cx, TOP_BAR_H + 20, tmp);
       }
 
-      // Row 4: Messages + GPS status
+#if MESHWX_WEATHER
+      // Row 4: the weather here, or an alert covering us (its "!" blinks)
       {
-        char line[32];
-        int mc = _task->getMsgCount();
-#if ENV_INCLUDE_GPS == 1
-        bool gps_on = _task->getGPSState();
-        const char* gps_str;
-        char gps_buf[12];
-        if (!gps_on) {
-          gps_str = "GPS:off";
-        } else {
-          LocationProvider* nmea = sensors.getLocationProvider();
-          if (nmea == NULL || !nmea->isValid()) {
-            gps_str = "GPS:no fix";
-          } else {
-            snprintf(gps_buf, sizeof(gps_buf), "GPS:%ldsat", nmea->satellitesCount());
-            gps_str = gps_buf;
-          }
-        }
-        snprintf(line, sizeof(line), "Msg:%d  %s", mc, gps_str);
-#else
-        snprintf(line, sizeof(line), "Msg:%d", mc);
-#endif
-        display.setColor(UIColor::secondary_txt);
-        display.drawTextCentered(cx, TOP_BAR_H + 30, line);
+        bool alert = wxDashLine(tmp, sizeof(tmp));
+        display.setColor(alert ? UIColor::title_txt : UIColor::primary_txt);
+        display.drawTextCentered(cx, TOP_BAR_H + 30, tmp);
+        if (alert) _needs_fast_refresh = true;
       }
+#endif
 
-      // Row 5: Connection status
+      // Row 5: connection and GPS, short forms
+      {
+        char conn[20];
+        bool pin = false;
 #ifdef WIFI_SSID
-      {
         IPAddress ip = WiFi.localIP();
-        snprintf(tmp, sizeof(tmp), "IP:%d.%d.%d.%d", ip[0], ip[1], ip[2], ip[3]);
-        display.setColor(UIColor::secondary_txt);
-        display.drawTextCentered(cx, TOP_BAR_H + 40, tmp);
-      }
+        snprintf(conn, sizeof(conn), "%d.%d.%d.%d", ip[0], ip[1], ip[2], ip[3]);
 #else
-      if (_task->hasConnection()) {
-        display.setColor(UIColor::primary_txt);
-        display.drawTextCentered(cx, TOP_BAR_H + 40, "BT: Connected");
-      } else if (the_mesh.getBLEPin() != 0) {
-        display.setColor(UIColor::warning_txt);
-        snprintf(tmp, sizeof(tmp), "Pin: %d", the_mesh.getBLEPin());
-        display.drawTextCentered(cx, TOP_BAR_H + 40, tmp);
-      } else {
-        display.setColor(UIColor::secondary_txt);
-        display.drawTextCentered(cx, TOP_BAR_H + 40, "BT: Waiting...");
-      }
+        if (_task->hasConnection()) snprintf(conn, sizeof(conn), "BT:ok");
+        else if (!_task->isBluetoothEnabled()) snprintf(conn, sizeof(conn), "BT:off");
+        else if (the_mesh.getBLEPin() != 0) { snprintf(conn, sizeof(conn), "Pin:%lu", (unsigned long)the_mesh.getBLEPin()); pin = true; }
+        else snprintf(conn, sizeof(conn), "BT:wait");
 #endif
+#if ENV_INCLUDE_GPS == 1
+        char gps[12];
+        LocationProvider* nmea = sensors.getLocationProvider();
+        if (!_task->getGPSState()) snprintf(gps, sizeof(gps), "GPS:off");
+        else if (nmea == NULL || !nmea->isValid()) snprintf(gps, sizeof(gps), "GPS:--");
+        else snprintf(gps, sizeof(gps), "GPS:%ldsat", nmea->satellitesCount());
+        snprintf(tmp, sizeof(tmp), "%s  %s", conn, gps);
+#else
+        snprintf(tmp, sizeof(tmp), "%s", conn);
+#endif
+        display.setColor(pin ? UIColor::warning_txt : UIColor::secondary_txt);
+        display.drawTextCentered(cx, TOP_BAR_H + 40, tmp);
+      }
 
-      // Page number at bottom-right corner
-      snprintf(tmp, sizeof(tmp), "%d/%d", _page + 1, (int)HomePage::Count);
-      display.setColor(UIColor::secondary_txt);
-      display.setCursor(display.width() - (int)strlen(tmp) * 6, 56);
-      display.print(tmp);
-
-      return 5000;
+      return _needs_fast_refresh ? 1000 : 5000;
     }
 
     if (!_page_active) {
@@ -1629,6 +2312,9 @@ public:
         case MESSAGES: page_title = "Messages";
           snprintf(summary_buf, sizeof(summary_buf), "%d messages", _task->_msg_log_count);
           page_summary = summary_buf; break;
+#if MESHWX_WEATHER
+        case WEATHER: page_title = "Weather"; wxDashLine(summary_buf, sizeof(summary_buf), false); page_summary = summary_buf; break;
+#endif
         case PRESETS: page_title = "Quick Msg"; page_summary = "Quick messages"; break;
         case RECENT: page_title = "Recent"; page_summary = "Recently heard"; break;
         case TRACE: page_title = "Contacts";
@@ -2426,6 +3112,10 @@ public:
           }
         }
       }
+#if MESHWX_WEATHER
+    } else if (_page == HomePage::WEATHER) {
+      renderWeather(display);
+#endif
     } else if (_page == HomePage::PRESETS) {
       display.setColor(UIColor::title_txt);
       display.setTextSize(1);
@@ -4143,6 +4833,10 @@ public:
       _sb_return = false;
       return true;
     }
+
+#if MESHWX_WEATHER
+    if (_page == HomePage::WEATHER) return handleWeatherKey(c);
+#endif
 
     if (_page == HomePage::TRACE) {
       if (_ct_gps_pending || _ct_gps_done || _ct_gps_no_fix) {
@@ -6252,6 +6946,9 @@ void UITask::begin(DisplayDriver* display, SensorManager* sensors, NodePrefs* no
 
   _node_prefs = node_prefs;
   _auto_tx_enabled = !(node_prefs->ui_flags & 0x10);
+#if MESHWX_WEATHER
+  _wx.begin(node_prefs);
+#endif
   _motion_mode = (node_prefs->ui_flags >> 5) & 0x03;
   _discovery_sweep_time = millis() + 30000;  // first sweep 30s after boot
 
@@ -6408,6 +7105,22 @@ void UITask::setCurrScreen(UIScreen* c) {
   curr = c;
   _next_refresh = 100;
 }
+
+#if MESHWX_WEATHER
+void UITask::gotoWeatherAlerts() {
+  if (curr != home) return;   // composing or picking something: leave it be
+  HomeScreen* hs = (HomeScreen*)home;
+  if (hs->isInSubState()) return;
+  hs->_launcher_active = false;
+  hs->_sb_active = false;
+  hs->_page = HomeScreen::WEATHER;
+  hs->_page_active = true;
+  hs->_wx_view = HomeScreen::WXV_ALERTS;
+  hs->_wx_sel = 0;
+  hs->_wx_detail = false;
+  setCurrScreen(home);
+}
+#endif
 
 void UITask::gotoMessagesScreen() {
   HomeScreen* hs = (HomeScreen*)home;
@@ -7522,6 +8235,39 @@ void UITask::loop() {
 
 #ifdef PIN_BUZZER
   if (buzzer.isPlaying())  buzzer.loop();
+#endif
+
+#if MESHWX_WEATHER
+  _wx.loop();
+  {
+    char wxbuf[32];
+    uint8_t level;
+    if (_wx.takeAlert(wxbuf, sizeof(wxbuf), level)) {
+      // A warning (or watch) now covers us: wake up, and open the alert list if
+      // nobody was looking at the screen.
+      bool was_off = _display != NULL && !_display->isOn();
+      if (_display != NULL) {
+        if (!_display->isOn()) _display->turnOn();
+        _auto_off = millis() + AUTO_OFF_MILLIS;
+        _next_refresh = 100;
+      }
+      if (was_off) gotoWeatherAlerts();
+      showAlert(wxbuf, 4000);
+#ifdef PIN_BUZZER
+      if (level >= 2) buzzer.play("wxwarn:d=8,o=6,b=200:c7,p,c7,p,c7,p,c7");
+      else            buzzer.play("wxwatch:d=8,o=6,b=160:e,p,e");
+#endif
+#ifdef PIN_VIBRATION
+      vibration.trigger();
+#endif
+    }
+    // the request result waits until an alert popup (e.g. a warning it brought) is gone
+    if (millis() >= _alert_expiry && _wx.takeResult(wxbuf, sizeof(wxbuf))) showAlert(wxbuf, 1500);
+    if (_wx.revision() != _wx_seen_rev) {
+      _wx_seen_rev = _wx.revision();
+      if (_display != NULL && _display->isOn()) _next_refresh = 100;
+    }
+  }
 #endif
 
   if (curr) curr->poll();

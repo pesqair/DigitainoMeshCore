@@ -42,6 +42,10 @@ public:
   // so they no longer depend on a byte offset in the prefs file.
   int8_t  gmt_offset = 0;    // GMT offset in hours (-12 to +14)
   uint8_t ui_flags = 0;      // bit0=show_voltage, bit1=show_snr, bit2=show_speed, bit3=beep_on_ble, bit4=auto_tx_check(inverted), bits5-6=motion_mode
+  uint16_t wx_bot = 0xFFFF;  // MeshWX bot to ask (first two pub key bytes, LE); 0xFFFF = whichever was heard last
+  uint8_t wx_alerts = 2;     // MeshWX alerts that wake/beep: 0 = off, 1 = warnings, 2 = warnings and watches
+  uint8_t wx_loc_mode = 0;   // MeshWX location: 0 = follow GPS (or the saved position), 1 = the station below
+  uint16_t wx_station = 0xFFFF;  // MeshWX station picked on the device (index into the station table)
   char default_scope_name[31];
   uint8_t default_scope_key[16];
 
@@ -121,6 +125,10 @@ private:
       def("tel_env", _parent->telemetry_mode_env);
       def("gmt", _parent->gmt_offset);
       def("ui_flags", _parent->ui_flags);
+      def("wx_bot", _parent->wx_bot);
+      def("wx_alerts", _parent->wx_alerts);
+      def("wx_loc", _parent->wx_loc_mode);
+      def("wx_station", _parent->wx_station);
     }
   public:
     CompanionPrefs(NodePrefs* parent) : _parent(parent) { }

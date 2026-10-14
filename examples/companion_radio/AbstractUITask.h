@@ -457,6 +457,8 @@ public:
     }
   }
   virtual void onPathUpdated(const ContactInfo& contact, int16_t rssi, int8_t snr_x4) { }
+  // A GRP_DATA datagram decrypted on one of our channels. `data` is only valid during the call.
+  virtual void onChannelData(const mesh::GroupChannel& channel, uint16_t data_type, const uint8_t* data, size_t len) { }
   virtual void logPacket(uint8_t payload_type, uint8_t path_len, const uint8_t* path, int16_t rssi, int8_t snr_x4, uint8_t route_type = 0, uint8_t payload_len = 0) { }
 
   virtual void onTelemetryResponse(const ContactInfo& contact, float voltage, float temperature, float gps_lat = 0, float gps_lon = 0) { }
