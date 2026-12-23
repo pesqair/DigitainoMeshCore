@@ -90,16 +90,27 @@ ENTER on a result opens its card: RX (how well we hear it), TX (how well it hear
 
 ### GPS
 
-GPS status display: on/off state, fix status, satellite count, position, and altitude. Press ENTER to toggle GPS on/off.
+Shows whether the GPS is on, whether it has a fix (or how old the last one is), the satellites, position and altitude (feet), and while moving also speed and heading. With a GPS period set, the header shows it and whether the GPS is active or asleep; `Switch off` means that the GPS is on but the hardware switch of the board is off.
+
+The number of satellites, speed and heading are only shown with a current fix, one that is at most 3 seconds old.
+
+ENTER, or any direction of the joystick, opens the actions:
+- **Get one fix now** (after `set ui.gps_action once`, while the GPS is off or asleep): takes a single fix without changing whether the GPS is on. The header shows `One fix` while a GPS that is otherwise off does that
+- **Turn GPS on** / **Turn GPS off**: saved
+- **Navigation**: the page below
 
 ### Navigation
 
-Full-screen compass rose with heading arrow and 16-point cardinal direction. Displays speed/max speed (mph), altitude (feet), satellite count, and odometer.
+A compass, with an arrow in the direction we are moving (above 2 mph), next to speed (mph) and 16-point heading, maximum speed, trip distance and altitude (feet). Maximum speed and trip count while the GPS is awake and has a current fix (so not between the fixes when a GPS period is set), whichever page is open and also with the display off, until they are reset or the device restarts. They start above 2 mph, so that the drift of a GPS lying still is not counted. When the fix comes back after a gap, the straight line across it is added.
 
-**Waypoint navigation**: When a waypoint is set (from a contact location request or the Navigate action), shows target name, distance, bearing arrow, and ETA based on velocity made good.
+**Waypoint navigation**: "Navigate" on a contact's card, or ENTER on a location a contact has sent, sets a waypoint. Its name is shown in the header and a small ring on the compass marks its direction. The first line has the distance and the time to go at the speed we are getting closer, or the direction while we are not. Without a current fix, the page shows the distance and direction from the last position, and how old that is. CANCEL returns to the card, or to the location that was received.
 
-- UP: Toggle screen lock (keeps display on)
-- DOWN: Clear waypoint / reset trip (max speed and odometer)
+ENTER, or any direction of the joystick, opens the actions:
+- **Turn GPS on**, if it is off. After `set ui.gps_action once`, the same GPS actions as on the GPS page
+- **Keep screen on**: while this page is open. Off again after leaving it for anything but GPS details or the quick actions.
+- **Clear waypoint**
+- **Reset trip**: maximum speed and trip distance (asks first)
+- **GPS details**: the page above
 
 ### Sensors
 
@@ -129,7 +140,7 @@ Affected timings: sweep interval, best/non-best repeater refresh, prune age, fai
 
 Top bar of the menu and of most pages other than Home:
 
-- **Left zone**: HH:MM clock, GPS satellite icon (bold filled satellite with count when on, outlined/hollow satellite when off), envelope icon (closed with unread count, or open outline when no unread), speed/compass heading (auto-shown when moving)
+- **Left zone**: HH:MM clock, GPS satellite icon (bold filled satellite with count when on, outlined/hollow satellite when off), envelope icon (closed with unread count, or open outline when no unread), speed/compass heading (auto-shown when moving). The GPS and Navigation pages show satellites and speed themselves, so there the bar leaves them out.
 - **Right zone**: vertical battery icon (or voltage text if enabled), mute icon (when buzzer is off), signal indicators (when enabled — fades after 5 minutes of inactivity; shows bar stubs with horizontal dash when no signal data):
   - **RX (▼)**: Shows how well you hear nearby repeaters. Builds up a picture over time as packets arrive — the reading smooths out rather than jumping on every packet. Always shows the most recently heard repeater.
   - **TX (▲)**: Shows how well repeaters hear you. The device automatically pings repeaters it hears to measure this. Shows `?` while waiting for a response, red `X` if the ping failed, green bars when successful.

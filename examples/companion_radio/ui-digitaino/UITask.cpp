@@ -6,6 +6,7 @@
 #include "../MyMesh.h"
 #include "target.h"
 #include "Dashboard.h"
+#include "LocationUI.h"
 #include "MenuTree.h"
 #include "MessagesUI.h"
 #include "NodesUI.h"
@@ -203,10 +204,6 @@ class HomeScreen : public UIScreen {
 #endif
     PACKETS,
     RADIO,
-#if ENV_INCLUDE_GPS == 1
-    GPS,
-    NAV,
-#endif
 #if UI_SENSORS_PAGE == 1
     SENSORS,
 #endif
@@ -236,16 +233,6 @@ class HomeScreen : public UIScreen {
   bool _pkt_detail;           // whether detail view is showing
   uint8_t _pkt_detail_scroll; // scroll offset in detail view
   bool _needs_fast_refresh; // true when any visible age < 60s
-  float _max_speed;
-  float _odometer;          // miles traveled
-  unsigned long _odo_last;  // last odometer sample time
-  long _odo_last_lat;       // last position latitude (microdegrees)
-  long _odo_last_lon;       // last position longitude (microdegrees)
-  bool _nav_screen_lock;
-  // Waypoint navigation state
-  bool _nav_has_waypoint;
-  float _nav_wp_lat, _nav_wp_lon;  // decimal degrees
-  char _nav_wp_name[12];           // truncated contact name
   bool _page_active;               // cleared by a page to close itself, see handleInput()
   uint8_t _settings_sel;
   // Radio page TX power edit state
@@ -298,8 +285,7 @@ class HomeScreen : public UIScreen {
   }
 
 #if ENV_INCLUDE_GPS == 1
-  static float speedMph(LocationProvider* nmea) { return nmea->getSpeed() / 1000.0f * 1.15078f; }   // from knots * 1000
-  static bool isMoving(float speed_mph) { return speed_mph > 2.0f; }
+  static float speedMph(LocationProvider* nmea) { return mphFromMilliknots(nmea->getSpeed()); }
   static const char* headingText(LocationProvider* nmea) {
     static const char* const dirs[] = {"N","NE","E","SE","S","SW","W","NW"};
     int di = ((int)(nmea->getCourse() / 1000.0f + 22.5f) % 360) / 45;
@@ -352,8 +338,8 @@ class HomeScreen : public UIScreen {
     return bx - 2;
   }
 
-  // noise_floor: in place of the best repeater, for pages that show the repeaters themselves
-  void renderStatusBar(DisplayDriver& display, bool noise_floor) {
+  // flags: StatusBarFlags
+  void renderStatusBar(DisplayDriver& display, uint8_t flags) {
     display.setColor(UIColor::primary_txt);
     display.setTextSize(1);
 
@@ -376,7 +362,7 @@ class HomeScreen : public UIScreen {
     // 3. Signal bars (when _show_snr is ON)
     // Unified layout: AA ▼[BARS] ▲[BARS] [mute][bat]
     // Draw order (right-to-left): TX bars, RX bars, hex ID
-    if (_show_snr && noise_floor) {
+    if (_show_snr && (flags & STATUS_NOISE_FLOOR)) {
       // As wide as ID, RX and TX together, so that the rest of the bar stays where it is
       const int slot_w = 12 + 2 + 11 + 1 + 11;
       int floor_dbm = radio_driver.getNoiseFloor();
@@ -562,7 +548,7 @@ class HomeScreen : public UIScreen {
 
     // 2. GPS indicator (satellite icon + sat count, or off icon when disabled)
 #if ENV_INCLUDE_GPS == 1
-    {
+    if (!(flags & STATUS_NO_GPS)) {
       bool gps_on = _task->getGPSState();
       if (gps_on) {
         display.setColor(UIColor::secondary_txt);
@@ -627,7 +613,7 @@ class HomeScreen : public UIScreen {
 
     // 4. Speed/compass (auto when GPS speed > 2mph)
 #if ENV_INCLUDE_GPS == 1
-    if (_show_speed) {
+    if (_show_speed && !(flags & STATUS_NO_SPEED)) {
       LocationProvider* nmea = sensors.getLocationProvider();
       if (nmea != NULL && nmea->isValid()) {
         float speed_mph = speedMph(nmea);
@@ -650,13 +636,13 @@ class HomeScreen : public UIScreen {
 
   // The status bar as it is drawn above every page and the menu. Returns true while something
   // in it is animated.
-  bool drawTopBar(DisplayDriver& display, bool noise_floor = false) {
+  bool drawTopBar(DisplayDriver& display, uint8_t flags = 0) {
     display.setColor(UIColor::title_bkg);
     display.fillRect(0, 0, display.width(), 12);
     _needs_fast_refresh = false;
     display.setTextSize(1);
     display.setColor(UIColor::primary_txt);
-    renderStatusBar(display, noise_floor);
+    renderStatusBar(display, flags);
     return _needs_fast_refresh;
   }
 
@@ -1484,7 +1470,7 @@ public:
   HomeScreen(UITask* task, mesh::RTCClock* rtc, SensorManager* sensors, NodePrefs* node_prefs)
      : _task(task), _rtc(rtc), _sensors(sensors), _node_prefs(node_prefs), _page(0),
        _show_voltage(node_prefs->ui_flags & 0x01), _show_speed(node_prefs->ui_flags & 0x04),
-       _show_snr(node_prefs->ui_flags & 0x02), _beep_on_ble(node_prefs->ui_flags & 0x08), _auto_tx_check(!(node_prefs->ui_flags & 0x10)), _motion_mode_setting((node_prefs->ui_flags >> 5) & 0x03), _pkt_sel(0), _pkt_detail(false), _pkt_detail_scroll(0), _max_speed(0), _odometer(0), _odo_last(0), _odo_last_lat(0), _odo_last_lon(0), _nav_screen_lock(false), _nav_has_waypoint(false),
+       _show_snr(node_prefs->ui_flags & 0x02), _beep_on_ble(node_prefs->ui_flags & 0x08), _auto_tx_check(!(node_prefs->ui_flags & 0x10)), _motion_mode_setting((node_prefs->ui_flags >> 5) & 0x03), _pkt_sel(0), _pkt_detail(false), _pkt_detail_scroll(0),
        _page_active(false), _settings_sel(0), _radio_edit_mode(false), _radio_edit_power(0),
        sensors_lpp(200) { }
 
@@ -1498,7 +1484,6 @@ public:
     _pkt_detail = false;
     _pkt_detail_scroll = 0;
     _radio_edit_mode = false;
-    _nav_screen_lock = false;
     _wx_detail = false;
     _wx_pick = false;
   }
@@ -1700,314 +1685,6 @@ public:
           }
         }
       }
-#if ENV_INCLUDE_GPS == 1
-    } else if (_page == HomePage::GPS) {
-      LocationProvider* nmea = sensors.getLocationProvider();
-      char buf[50];
-      int y = TOP_BAR_H;
-      bool gps_state = _task->getGPSState();
-      uint32_t period = nmea != NULL ? nmea->getGpsPeriod() : 0;
-      if (nmea != NULL && nmea->hasHardwareEnableState() && gps_state != nmea->isHardwareEnabled()) {
-        strcpy(buf, gps_state ? "gps off(hw)" : "gps off(sw)");
-      } else if (!gps_state) {
-        strcpy(buf, "gps off");
-      } else if (period == 0) {
-        strcpy(buf, "gps on");
-      } else {   // periodic mode ("gps period" command)
-        snprintf(buf, sizeof(buf), "%s (%lum)", nmea->isActive() ? "active" : "sleep", (unsigned long)((period + 59) / 60));
-      }
-      display.setColor(UIColor::primary_txt);
-      display.drawTextLeftAlign(0, y, buf);
-      if (nmea == NULL) {
-        y = y + 12;
-        display.setColor(UIColor::secondary_txt);
-        display.drawTextLeftAlign(0, y, "Can't access GPS");
-      } else {
-        display.setColor(UIColor::primary_txt);
-        uint32_t fix_age = nmea->getLastFixAge();   // the position below is the last saved fix
-        if (nmea->isValid()) strcpy(buf, "fix");
-        else if (fix_age == UINT32_MAX) strcpy(buf, "no fix");
-        else if (fix_age < 60) snprintf(buf, sizeof(buf), "fix %lus", (unsigned long)fix_age);
-        else if (fix_age < 3600) snprintf(buf, sizeof(buf), "fix %lum", (unsigned long)(fix_age / 60));
-        else snprintf(buf, sizeof(buf), "fix %luh", (unsigned long)(fix_age / 3600));
-        display.drawTextRightAlign(display.width()-1, y, buf);
-        y = y + 12;
-        display.setColor(UIColor::secondary_txt);
-        display.drawTextLeftAlign(0, y, "sat");
-        display.setColor(UIColor::primary_txt);
-        sprintf(buf, "%d", nmea->satellitesCount());
-        display.drawTextRightAlign(display.width()-1, y, buf);
-        y = y + 12;
-        display.setColor(UIColor::secondary_txt);
-        display.drawTextLeftAlign(0, y, "pos");
-        display.setColor(UIColor::primary_txt);
-        sprintf(buf, "%.4f %.4f",
-          nmea->getLatitude()/1000000., nmea->getLongitude()/1000000.);
-        display.drawTextRightAlign(display.width()-1, y, buf);
-        y = y + 12;
-        display.setColor(UIColor::secondary_txt);
-        display.drawTextLeftAlign(0, y, "alt");
-        display.setColor(UIColor::primary_txt);
-        sprintf(buf, "%.2f", nmea->getAltitude()/1000.);
-        display.drawTextRightAlign(display.width()-1, y, buf);
-        y = y + 12;
-      }
-    } else if (_page == HomePage::NAV) {
-      LocationProvider* nmea = sensors.getLocationProvider();
-      if (nmea == NULL || !nmea->isValid()) {
-        // No fix state
-        display.setColor(UIColor::title_txt);
-        display.setTextSize(1);
-        display.drawTextCentered(display.width() / 2, TOP_BAR_H + 12, "Waiting for fix...");
-        char satbuf[16];
-        if (nmea != NULL) {
-          snprintf(satbuf, sizeof(satbuf), "Sats: %ld", nmea->satellitesCount());
-        } else {
-          strcpy(satbuf, "No GPS");
-        }
-        display.setColor(UIColor::secondary_txt);
-        display.drawTextCentered(display.width() / 2, TOP_BAR_H + 28, satbuf);
-      } else {
-        // Speed in mph (getSpeed returns knots * 1000)
-        float speed_mph = nmea->getSpeed() / 1000.0f * 1.15078f;
-        // Track max speed
-        if (speed_mph > _max_speed) _max_speed = speed_mph;
-        // Odometer: accumulate distance using GPS position deltas (haversine)
-        unsigned long now_ms = millis();
-        if (speed_mph > 1.0f && (_odo_last == 0 || (now_ms - _odo_last) >= 2000)) {
-          long cur_lat = nmea->getLatitude();   // microdegrees
-          long cur_lon = nmea->getLongitude();
-          if (_odo_last_lat != 0 || _odo_last_lon != 0) {
-            // Haversine distance in miles
-            float lat1 = _odo_last_lat / 1000000.0f * 3.14159f / 180.0f;
-            float lat2 = cur_lat / 1000000.0f * 3.14159f / 180.0f;
-            float dlat = lat2 - lat1;
-            float dlon = (cur_lon - _odo_last_lon) / 1000000.0f * 3.14159f / 180.0f;
-            float a = sinf(dlat / 2) * sinf(dlat / 2) +
-                      cosf(lat1) * cosf(lat2) * sinf(dlon / 2) * sinf(dlon / 2);
-            float c = 2.0f * atan2f(sqrtf(a), sqrtf(1.0f - a));
-            float dist_mi = 3958.8f * c;  // Earth radius in miles
-            if (dist_mi < 0.5f) {  // sanity cap: skip GPS jumps
-              _odometer += dist_mi;
-            }
-          }
-          _odo_last_lat = cur_lat;
-          _odo_last_lon = cur_lon;
-          _odo_last = now_ms;
-        }
-        // Course in degrees (getCourse returns thousandths of degrees)
-        float course_deg = nmea->getCourse() / 1000.0f;
-        bool moving = speed_mph > 2.0f;
-
-        // 16-point compass lookup
-        static const char* compass_dirs[] = {
-          "N","NNE","NE","ENE","E","ESE","SE","SSE",
-          "S","SSW","SW","WSW","W","WNW","NW","NNW"
-        };
-
-        // === Top row: speed, heading, sats ===
-        display.setColor(UIColor::title_txt);
-        display.setTextSize(1);
-        char spdbuf[16];
-        snprintf(spdbuf, sizeof(spdbuf), "%.0f/%.0f", speed_mph, _max_speed);
-        display.setCursor(0, TOP_BAR_H);
-        display.print(spdbuf);
-
-        // Heading text (center-ish) or waypoint name
-        if (_nav_has_waypoint) {
-          char wpbuf[16];
-          snprintf(wpbuf, sizeof(wpbuf), "->%s", _nav_wp_name);
-          display.setColor(UIColor::primary_txt);
-          display.drawTextCentered(display.width() / 2, TOP_BAR_H, wpbuf);
-        } else if (moving) {
-          int dir_idx = ((int)(course_deg + 11.25f) % 360) / 22.5f;
-          if (dir_idx < 0) dir_idx = 0;
-          if (dir_idx > 15) dir_idx = 15;
-          display.setColor(UIColor::primary_txt);
-          display.drawTextCentered(display.width() / 2, TOP_BAR_H, compass_dirs[dir_idx]);
-        } else {
-          display.setColor(UIColor::secondary_txt);
-          display.drawTextCentered(display.width() / 2, TOP_BAR_H, "--");
-        }
-
-        // Satellite count (right, below name row)
-        char satbuf[8];
-        snprintf(satbuf, sizeof(satbuf), "%ldsat", nmea->satellitesCount());
-        display.setColor(UIColor::secondary_txt);
-        int satW = display.getTextWidth(satbuf);
-        display.setCursor(display.width() - satW - 1, TOP_BAR_H + 10);
-        display.print(satbuf);
-
-        // === Center: Compass rose ===
-        int cx = display.width() / 2;
-        int cy = TOP_BAR_H + 30;
-        int r = 12;
-
-        // Draw compass circle using small dots
-        display.setColor(UIColor::secondary_txt);
-        for (int a = 0; a < 360; a += 15) {
-          float rad = a * 3.14159f / 180.0f;
-          int px = cx + (int)(r * sinf(rad));
-          int py = cy - (int)(r * cosf(rad));
-          display.fillRect(px, py, 1, 1);
-        }
-
-        // Cardinal direction labels
-        display.setCursor(cx - 2, cy - r - 8);
-        display.print("N");
-        display.setCursor(cx - 2, cy + r + 2);
-        display.print("S");
-        display.setCursor(cx + r + 2, cy - 3);
-        display.print("E");
-        display.setCursor(cx - r - 8, cy - 3);
-        display.print("W");
-
-        // Direction arrow (only when moving)
-        if (moving) {
-          display.setColor(UIColor::title_txt);
-          float rad = course_deg * 3.14159f / 180.0f;
-          float sr = sinf(rad);
-          float cr = cosf(rad);
-          // Arrow tip
-          int tipX = cx + (int)((r - 2) * sr);
-          int tipY = cy - (int)((r - 2) * cr);
-          // Arrow base (opposite direction, shorter)
-          int baseX = cx - (int)(4 * sr);
-          int baseY = cy + (int)(4 * cr);
-          // Draw arrow line using small rects
-          int steps = r;
-          for (int s = 0; s <= steps; s++) {
-            int px = baseX + (tipX - baseX) * s / steps;
-            int py = baseY + (tipY - baseY) * s / steps;
-            display.fillRect(px, py, 2, 2);
-          }
-          // Arrow head - wider near tip
-          int lx = tipX - (int)(3 * cr);
-          int ly = tipY - (int)(3 * sr);
-          int rx = tipX + (int)(3 * cr);
-          int ry = tipY + (int)(3 * sr);
-          int mx = tipX + (int)(3 * sr);
-          int my = tipY - (int)(3 * cr);
-          // Draw arrowhead lines
-          for (int s = 0; s <= 4; s++) {
-            int px1 = lx + (mx - lx) * s / 4;
-            int py1 = ly + (my - ly) * s / 4;
-            display.fillRect(px1, py1, 1, 1);
-            int px2 = rx + (mx - rx) * s / 4;
-            int py2 = ry + (my - ry) * s / 4;
-            display.fillRect(px2, py2, 1, 1);
-          }
-        }
-
-        // === Waypoint target arrow (GREEN) ===
-        float wp_bearing_rad = 0;
-        float wp_dist_mi = 0;
-        if (_nav_has_waypoint) {
-          float my_lat = nmea->getLatitude() / 1000000.0f;
-          float my_lon = nmea->getLongitude() / 1000000.0f;
-          float lat1 = my_lat * 3.14159f / 180.0f;
-          float lat2 = _nav_wp_lat * 3.14159f / 180.0f;
-          float dLat = lat2 - lat1;
-          float dLon = (_nav_wp_lon - my_lon) * 3.14159f / 180.0f;
-          // Bearing (great circle)
-          wp_bearing_rad = atan2f(sinf(dLon) * cosf(lat2),
-                                  cosf(lat1) * sinf(lat2) - sinf(lat1) * cosf(lat2) * cosf(dLon));
-          // Distance (Haversine, R = 3958.8 mi)
-          float a = sinf(dLat / 2) * sinf(dLat / 2) +
-                    cosf(lat1) * cosf(lat2) * sinf(dLon / 2) * sinf(dLon / 2);
-          wp_dist_mi = 2 * 3958.8f * atan2f(sqrtf(a), sqrtf(1 - a));
-
-          // Draw target arrow on compass (GREEN line from center toward bearing)
-          display.setColor(UIColor::primary_txt);
-          float bsr = sinf(wp_bearing_rad);
-          float bcr = cosf(wp_bearing_rad);
-          int btipX = cx + (int)((r - 1) * bsr);
-          int btipY = cy - (int)((r - 1) * bcr);
-          int bbaseX = cx + (int)(2 * bsr);
-          int bbaseY = cy - (int)(2 * bcr);
-          for (int s = 0; s <= r; s++) {
-            int px = bbaseX + (btipX - bbaseX) * s / r;
-            int py = bbaseY + (btipY - bbaseY) * s / r;
-            display.fillRect(px, py, 2, 2);
-          }
-          // Small arrowhead
-          int blx = btipX - (int)(2 * bcr);
-          int bly = btipY - (int)(2 * bsr);
-          int brx = btipX + (int)(2 * bcr);
-          int bry = btipY + (int)(2 * bsr);
-          int bmx = btipX + (int)(2 * bsr);
-          int bmy = btipY - (int)(2 * bcr);
-          for (int s = 0; s <= 3; s++) {
-            int px1 = blx + (bmx - blx) * s / 3;
-            int py1 = bly + (bmy - bly) * s / 3;
-            display.fillRect(px1, py1, 1, 1);
-            int px2 = brx + (bmx - brx) * s / 3;
-            int py2 = bry + (bmy - bry) * s / 3;
-            display.fillRect(px2, py2, 1, 1);
-          }
-        }
-
-        // === Bottom rows ===
-        if (_nav_has_waypoint) {
-          // Distance (left)
-          display.setColor(UIColor::primary_txt);
-          char distbuf[12];
-          if (wp_dist_mi < 0.1f) {
-            snprintf(distbuf, sizeof(distbuf), "%.0fft", wp_dist_mi * 5280);
-          } else if (wp_dist_mi < 10.0f) {
-            snprintf(distbuf, sizeof(distbuf), "%.2fmi", wp_dist_mi);
-          } else {
-            snprintf(distbuf, sizeof(distbuf), "%.1fmi", wp_dist_mi);
-          }
-          display.setCursor(0, 56);
-          display.print(distbuf);
-
-          // ETE from VMG (right)
-          char etebuf[10];
-          float heading_rad = course_deg * 3.14159f / 180.0f;
-          float vmg = speed_mph * cosf(heading_rad - wp_bearing_rad);
-          if (vmg > 0.5f) {
-            float ete_min = (wp_dist_mi / vmg) * 60.0f;
-            if (ete_min < 60) {
-              snprintf(etebuf, sizeof(etebuf), "%.0fm", ete_min);
-            } else {
-              int hrs = (int)(ete_min / 60);
-              int mins = (int)ete_min % 60;
-              snprintf(etebuf, sizeof(etebuf), "%dh%02dm", hrs, mins);
-            }
-          } else {
-            strcpy(etebuf, "--");
-          }
-          int eteW = display.getTextWidth(etebuf);
-          display.setCursor(display.width() - eteW - 1, 56);
-          display.print(etebuf);
-        } else {
-          // Default: alt + odometer
-          display.setColor(UIColor::secondary_txt);
-          float alt_ft = nmea->getAltitude() / 1000.0f * 3.28084f;
-          char altbuf[12];
-          snprintf(altbuf, sizeof(altbuf), "%.0fft", alt_ft);
-          display.setCursor(0, 56);
-          display.print(altbuf);
-
-          // Odometer (right side of same row)
-          char odobuf[14];
-          if (_odometer < 10.0f) {
-            snprintf(odobuf, sizeof(odobuf), "%.2fmi", _odometer);
-          } else {
-            snprintf(odobuf, sizeof(odobuf), "%.1fmi", _odometer);
-          }
-          int odoW = display.getTextWidth(odobuf);
-          display.setCursor(display.width() - odoW - 1, 56);
-          display.print(odobuf);
-        }
-      }
-      // Keep screen on while nav screen lock is active
-      if (_nav_screen_lock) {
-        _task->extendAutoOff();
-      }
-      return 1000; // refresh every 1s for live GPS data
-#endif
 #if UI_SENSORS_PAGE == 1
     } else if (_page == HomePage::SENSORS) {
       int y = TOP_BAR_H;
@@ -2133,31 +1810,6 @@ public:
     if (_page == HomePage::WEATHER) return handleWeatherKey(c);
 #endif
 
-#if ENV_INCLUDE_GPS == 1
-    if (c == KEY_ENTER && _page == HomePage::GPS) {
-      if (_node_prefs->ui_gps_action == 1) _task->triggerGPS(); else _task->toggleGPS();
-      return true;
-    }
-    if (c == KEY_UP && _page == HomePage::NAV) {
-      _nav_screen_lock = !_nav_screen_lock;
-      _task->showAlert(_nav_screen_lock ? "Screen lock: ON" : "Screen lock: OFF", 800);
-      return true;
-    }
-    if (c == KEY_DOWN && _page == HomePage::NAV) {
-      if (_nav_has_waypoint) {
-        _nav_has_waypoint = false;
-        _task->showAlert("WP cleared", 800);
-      } else {
-        _max_speed = 0;
-        _odometer = 0;
-        _odo_last = 0;
-        _odo_last_lat = 0;
-        _odo_last_lon = 0;
-        _task->showAlert("Trip reset", 800);
-      }
-      return true;
-    }
-#endif
     if (_page == HomePage::PACKETS) {
       int total = _task->_pkt_log_count;
       if (_pkt_detail) {
@@ -2427,7 +2079,7 @@ class DashboardScreen : public UIScreen {
       m.gps = DASH_GPS_FIX;
       m.satellites = constrain(nmea->satellitesCount(), 0L, 99L);
       float speed_mph = HomeScreen::speedMph(nmea);
-      m.moving = HomeScreen::isMoving(speed_mph);
+      m.moving = isMoving(speed_mph);
       if (m.moving) {
         m.speed = (uint16_t)(speed_mph + 0.5f);
         strcpy(m.heading, HomeScreen::headingText(nmea));
@@ -2484,7 +2136,10 @@ public:
         return true;
       }
 #if ENV_INCLUDE_GPS == 1
-      if (_focus == DASH_POSITION) page = HomeScreen::GPS;
+      if (_focus == DASH_POSITION) {
+        _task->openLocation(LOC_GPS, this);
+        return true;
+      }
 #endif
 #if MESHWX_WEATHER
       if (_focus == DASH_WEATHER) page = HomeScreen::WEATHER;
@@ -2543,8 +2198,8 @@ class MenuScreen : public UIScreen {
       case ACT_WEATHER:   _task->openPage(HomeScreen::WEATHER, this); return;
 #endif
 #if ENV_INCLUDE_GPS == 1
-      case ACT_GPS:       _task->openPage(HomeScreen::GPS, this); return;
-      case ACT_NAV:       _task->openPage(HomeScreen::NAV, this); return;
+      case ACT_GPS:       _task->openLocation(LOC_GPS, this); return;
+      case ACT_NAV:       _task->openLocation(LOC_NAV, this); return;
 #endif
       case ACT_RADIO:     _task->openPage(HomeScreen::RADIO, this); return;
       case ACT_PACKETS:   _task->openPage(HomeScreen::PACKETS, this); return;
@@ -2689,6 +2344,9 @@ void UITask::begin(DisplayDriver* display, SensorManager* sensors, NodePrefs* no
   home = new HomeScreen(this, &rtc_clock, sensors, node_prefs);
   messages = new MessagesScreen(this, display);
   nodes = new NodesScreen(this);
+#if ENV_INCLUDE_GPS == 1
+  location = new LocationScreen(this);
+#endif
   dashboard = new DashboardScreen(this, (HomeScreen*)home);
   menu = new MenuScreen(this, (HomeScreen*)home);
   _page_return = dashboard;
@@ -2859,6 +2517,9 @@ void UITask::leavePage() {
   ((HomeScreen*)home)->resetModes();
   messages->reset();
   nodes->reset();
+#if ENV_INCLUDE_GPS == 1
+  location->reset();
+#endif
 }
 
 // Opens a page at its top level. Back from there returns to `from`: the dashboard or the menu.
@@ -2893,7 +2554,7 @@ void UITask::showMessages() { setCurrScreen(messages); }
 void UITask::replyTo(const ContactInfo& contact) { messages->openReply(contact); }
 void UITask::askLocation(const ContactInfo& contact) { messages->openLocation(contact); }
 
-bool UITask::drawStatusBar(DisplayDriver& display, bool noise_floor) { return ((HomeScreen*)home)->drawTopBar(display, noise_floor); }
+bool UITask::drawStatusBar(DisplayDriver& display, uint8_t flags) { return ((HomeScreen*)home)->drawTopBar(display, flags); }
 int32_t UITask::tzSecs() const { return ((HomeScreen*)home)->tzSecs(); }
 int UITask::sortedPeople(uint16_t* out, int max) { return NodesScreen::bestContacts(out, max, NODES_PEOPLE); }
 
@@ -2909,18 +2570,18 @@ void UITask::backToMessages() {
 }
 
 #if ENV_INCLUDE_GPS == 1
-// The Navigation page with this target. Back from there returns to where the page that asked
-// for it was opened.
+// GPS or Navigation (a LocationPage). Back from there returns to `from`.
+void UITask::openLocation(uint8_t page, UIScreen* from) {
+  leavePage();
+  location->open((LocationPage)page);
+  _page_return = from;
+  setCurrScreen(location);
+}
+
+// Navigation to this waypoint, asked for in Mesh nodes. Back from there returns to it.
 void UITask::navigateTo(float lat, float lon, const char* name) {
-  HomeScreen* hs = (HomeScreen*)home;
-  hs->_nav_wp_lat = lat;
-  hs->_nav_wp_lon = lon;
-  StrHelper::strncpy(hs->_nav_wp_name, name, sizeof(hs->_nav_wp_name));
-  hs->_nav_has_waypoint = true;
-  leavePage();   // `name` may be gone after this
-  hs->_page = HomeScreen::NAV;
-  hs->_page_active = true;
-  setCurrScreen(home);
+  location->navigate(lat, lon, name);
+  setCurrScreen(location);
 }
 #endif
 
@@ -2941,7 +2602,12 @@ void UITask::openQuickActions() {
 void UITask::gotoWeatherAlerts() {
   HomeScreen* hs = (HomeScreen*)home;
   UIScreen* on = curr == menu ? ((MenuScreen*)menu)->underlying() : curr;
-  if (on != dashboard && on != menu && on != home && on != messages && on != nodes) return;
+#if ENV_INCLUDE_GPS == 1
+  if (on == location && !location->isIdle()) return;
+#else
+  UIScreen* location = NULL;
+#endif
+  if (on != dashboard && on != menu && on != home && on != messages && on != nodes && on != location) return;
   if (on == messages && !messages->isIdle()) return;   // writing or picking something: leave it be
   if (on == nodes && !nodes->isIdle()) return;
   if (on == home && hs->isInSubState()) return;
@@ -3901,6 +3567,9 @@ void UITask::loop() {
   }
 #endif
 
+#if ENV_INCLUDE_GPS == 1
+  location->track();
+#endif
   if (curr) curr->poll();
   if (curr != nodes) nodes->poll();   // a scan or request goes on under the quick actions
 
@@ -4056,40 +3725,38 @@ bool UITask::getGPSState() {
   return false;
 }
 
+// False: none was found, so it cannot be switched either
+bool UITask::hasGPS() {
+  int num = _sensors != NULL ? _sensors->getNumSettings() : 0;
+  for (int i = 0; i < num; i++) {
+    if (strcmp(_sensors->getSettingName(i), "gps") == 0) return true;
+  }
+  return false;
+}
+
 void UITask::extendAutoOff() {
   _auto_off = millis() + _node_prefs->ui_auto_off_delay * 1000;
 }
 
-void UITask::toggleGPS() {
-    if (_sensors != NULL) {
-    // toggle GPS on/off
-    int num = _sensors->getNumSettings();
-    for (int i = 0; i < num; i++) {
-      if (strcmp(_sensors->getSettingName(i), "gps") == 0) {
-        if (strcmp(_sensors->getSettingValue(i), "1") == 0) {
-          _node_prefs->getGpsPrefs()->setGpsEnabled(*_sensors, false);
-          notify(UIEventType::ack);
-        } else {
-          _node_prefs->getGpsPrefs()->setGpsEnabled(*_sensors, true);
-          notify(UIEventType::ack);
-        }
-        the_mesh.savePrefs();
-        showAlert(_node_prefs->gps_enabled ? "GPS: Enabled" : "GPS: Disabled", 800);
-        _next_refresh = 0;
-        break;
-      }
-    }
-  }
+void UITask::toggleGPS() { setGPS(!getGPSState()); }
+
+void UITask::setGPS(bool on) {
+  if (!hasGPS()) return;
+  _node_prefs->getGpsPrefs()->setGpsEnabled(*_sensors, on);
+  notify(UIEventType::ack);
+  the_mesh.savePrefs();
+  showAlert(_node_prefs->gps_enabled ? "GPS: Enabled" : "GPS: Disabled", 800);
+  _next_refresh = 0;
 }
 
-// Take one fix now, without changing the GPS setting ("set ui.gps_action once")
-void UITask::triggerGPS() {
-  LocationProvider* location = _sensors != NULL ? _sensors->getLocationProvider() : NULL;
-  if (location != NULL && !(location->hasHardwareEnableState() && !location->isHardwareEnabled())
-      && location->startOnce()) {
-    notify(UIEventType::ack);
-  }
+// Take one fix now, without changing the GPS setting ("set ui.gps_action once"). False: it can't.
+bool UITask::triggerGPS() {
+  LocationProvider* gps = _sensors != NULL ? _sensors->getLocationProvider() : NULL;
+  bool ok = gps != NULL && !(gps->hasHardwareEnableState() && !gps->isHardwareEnabled())
+      && gps->startOnce();
+  if (ok) notify(UIEventType::ack);
   _next_refresh = 0;
+  return ok;
 }
 
 void UITask::toggleBuzzer() {

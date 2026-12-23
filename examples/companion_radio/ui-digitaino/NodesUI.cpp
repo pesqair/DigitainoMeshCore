@@ -608,7 +608,7 @@ int NodesScreen::render(DisplayDriver& display) {
     Card c;
     ContactInfo ci;
     if (!closeIfGone(c, ci)) {
-      fast = _task->drawStatusBar(display, signals);
+      fast = _task->drawStatusBar(display, signals ? STATUS_NOISE_FLOOR : 0);
       // Other actions than a moment ago: Enter was not meant for them
       bool same = _shown_count == c.model.actions && memcmp(_shown, c.actions, _shown_count * sizeof(_shown[0])) == 0;
       if (!same) _task->guardEnter();
@@ -621,7 +621,7 @@ int NodesScreen::render(DisplayDriver& display) {
     // Closed: draw the list. If the card was the first view, another screen is drawn after this.
   }
 
-  fast |= _task->drawStatusBar(display, signals);
+  fast |= _task->drawStatusBar(display, signals ? STATUS_NOISE_FLOOR : 0);
   switch (view()) {
     case V_SIGNALS: {
       SignalRow rows[SIGNAL_MAX];
