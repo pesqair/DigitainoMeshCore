@@ -174,9 +174,10 @@ Flash output: `.pio/build/WioTrackerL1_companion_radio_ble/firmware.zip`
 
 ## Project Structure
 
-- `examples/companion_radio/ui-new/` -- Enhanced UI implementation
+- `examples/companion_radio/ui-digitaino/` -- Enhanced UI implementation (selected with `-D DIGITAINO_UI=1`)
+- `examples/companion_radio/DigitainoUI.h` -- Base of the enhanced UI: signal table, ping engine, UI hooks
 - `examples/companion_radio/MyMesh.cpp` -- Mesh networking + companion app sync
-- `examples/companion_radio/AbstractUITask.h` -- UI callback interface
+- `src/helpers/ui/companion-*/` -- Upstream's stock UIs, unmodified (used by the other boards)
 
 ## Configuration
 

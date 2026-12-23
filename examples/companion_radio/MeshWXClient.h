@@ -6,7 +6,7 @@
 #include <Mesh.h>
 #include <helpers/meshwx/MeshWX.h>
 #include <helpers/meshwx/MeshWXTables.h>
-#include "NodePrefs.h"
+#include <helpers/CompanionNodePrefs.h>
 
 // On-device MeshWX client. Listens to the #meshwx channel and keeps the latest
 // observation, forecast and warnings for wherever the device is (its GPS position,

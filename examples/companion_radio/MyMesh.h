@@ -2,17 +2,16 @@
 
 #include <Arduino.h>
 #include <Mesh.h>
-#include "AbstractUITask.h"
 
 /*------------ Frame Protocol --------------*/
-#define FIRMWARE_VER_CODE 13
+#define FIRMWARE_VER_CODE 14
 
 #ifndef FIRMWARE_BUILD_DATE
 #define FIRMWARE_BUILD_DATE __DATE__   // compiler build date, e.g. "Jul  3 2026"
 #endif
 
 #ifndef FIRMWARE_VERSION
-#define FIRMWARE_VERSION "v1.17.1"
+#define FIRMWARE_VERSION "v1.19.0"
 #endif
 
 #if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
@@ -24,7 +23,7 @@
 #endif
 
 #include "DataStore.h"
-#include "NodePrefs.h"
+#include <helpers/CompanionNodePrefs.h>
 
 #include <RTClib.h>
 #include <helpers/ArduinoHelpers.h>
@@ -69,6 +68,8 @@
 
 #include <helpers/BaseChatMesh.h>
 #include <helpers/TransportKeyStore.h>
+#include <helpers/MeshEventListener.h>
+#include "DigitainoUI.h"
 
 /* -------------------------------------------------------------------------------------- */
 
@@ -86,26 +87,40 @@ struct AdvertPath {
 
 class MyMesh : public BaseChatMesh, public DataStoreHost {
 public:
-  MyMesh(mesh::Radio &radio, mesh::RNG &rng, mesh::RTCClock &rtc, SimpleMeshTables &tables, DataStore& store, AbstractUITask* ui=NULL);
+  MyMesh(mesh::Radio &radio, mesh::RNG &rng, mesh::RTCClock &rtc, SimpleMeshTables &tables, DataStore& store);
 
-  void begin(bool has_display);
+  void begin();
   void startInterface(BaseSerialInterface &serial);
+  void setListener(MeshEventListener* listener) { _listener = listener; }
+  // Fork UI hooks (signals, ping, packet log, weather). Stays NULL with the stock UIs.
+  void setUI(DigitainoUI* ui) { _ui = ui; }
 
   const char *getNodeName();
   NodePrefs *getNodePrefs();
   uint32_t getBLEPin();
+  void setBLEPin(uint32_t active_pin);
 
   void loop();
   void handleCmdFrame(size_t len);
-  bool advert();
-  void enterCLIRescue();
 
+  void enterCLIRescue() override;
+  void savePrefs() override {
+    _prefs.node_lat = sensors.node_lat;
+    _prefs.node_lon = sensors.node_lon;
+    _store->savePrefs(_prefs);
+    _prefs.clearDirty();
+  }
+
+  // ----- on-device UI (ui-digitaino) -----
   int  getRecentlyHeard(AdvertPath dest[], int max_num);
   int sendPathFind(ContactInfo& contact, uint32_t& est_timeout);
   int sendTelemetryReq(const ContactInfo& contact, uint32_t& est_timeout);
   int sendStatusReq(const ContactInfo& contact, uint32_t& est_timeout);
   int sendPing(const ContactInfo& contact, uint32_t& est_timeout);
   void startDiscoveryScan(uint32_t tag);
+  // The idx'th saved contact, for 0 <= idx < getNumContacts(). getContactByIdx() also counts the
+  // MAX_ANON_CONTACTS reserved slots at the start of the table, which getNumContacts() leaves out.
+  bool getSavedContact(int idx, ContactInfo& contact) { return getContactByIdx(idx + MAX_ANON_CONTACTS, contact); }
   // Returns how many contacts match the given pub_key prefix (counting stops at 2,
   // so 2 means "2 or more"); fills 'out' when the match is unique. The ping engine
   // uses this so a short hash prefix can't silently resolve to the wrong same-prefix node.
@@ -119,6 +134,9 @@ protected:
   float getAirtimeBudgetFactor() const override;
   int getInterferenceThreshold() const override;
   bool getCADEnabled() const override;
+  int getAGCResetInterval() const override {
+    return ((int)_prefs.agc_reset_interval) * 4000;   // milliseconds
+  }
   int calcRxDelay(float score, uint32_t air_time) const override;
   uint32_t getRetransmitDelay(const mesh::Packet *packet) override;
   uint32_t getDirectRetransmitDelay(const mesh::Packet *packet) override;
@@ -148,6 +166,8 @@ protected:
                      const char *text) override;
   void onCommandDataRecv(const ContactInfo &from, mesh::Packet *pkt, uint32_t sender_timestamp,
                          const char *text) override;
+  void onCLICommandRecv(const ContactInfo &from, mesh::Packet *pkt, uint32_t sender_timestamp,
+                         const char *text, char* reply) override;
   void onSignedMessageRecv(const ContactInfo &from, mesh::Packet *pkt, uint32_t sender_timestamp,
                            const uint8_t *sender_prefix, const char *text) override;
   void onChannelMessageRecv(const mesh::GroupChannel &channel, mesh::Packet *pkt, uint32_t timestamp,
@@ -174,15 +194,10 @@ protected:
   bool getChannelForSave(uint8_t channel_idx, ChannelDetails& ch) override { return getChannel(channel_idx, ch); }
 
   void clearPendingReqs() {
-    pending_login = pending_status = pending_telemetry = pending_discovery = pending_req = ui_pending_telemetry = ui_pending_status = ui_pending_ping_tag = ui_discover_tag = 0;
+    pending_login = pending_status = pending_telemetry = pending_discovery = pending_req = ui_pending_telemetry = ui_pending_status = ui_pending_ping_tag = ui_pending_path_tag = ui_discover_tag = 0;
   }
 
 public:
-  void savePrefs() {
-    _prefs.node_lat = sensors.node_lat;
-    _prefs.node_lon = sensors.node_lon;
-    _store->savePrefs(_prefs);
-  }
   const uint8_t* getLastSentHash() const { return _last_sent_hash; }
   // Wraps sendMessage(), clearing _last_sent_hash first so direct-path sends
   // (which bypass the sendFloodScoped hooks) can't inherit a stale hash.
@@ -218,12 +233,13 @@ public:
 
 #if ENV_INCLUDE_GPS == 1
   void applyGpsPrefs() {
-    sensors.setSettingValue("gps", _prefs.gps_enabled ? "1" : "0");
-    if (_prefs.gps_interval > 0) {
-      char interval_str[12];  // Max: 24 hours = 86400 seconds (5 digits + null)
-      sprintf(interval_str, "%u", _prefs.gps_interval);
-      sensors.setSettingValue("gps_interval", interval_str);
+    if (_prefs.gps_interval > 0 &&
+        sensors.getSettingByKey("gps_interval") != nullptr) {
+      char interval[11];
+      snprintf(interval, sizeof(interval), "%lu", (unsigned long)_prefs.gps_interval);
+      sensors.setSettingValue("gps_interval", interval);
     }
+    _prefs.getGpsPrefs()->apply(sensors);
   }
 #endif
 
@@ -231,6 +247,7 @@ public:
   bool hasPendingWork() const;
 
 private:
+  bool isUIResponse(const ContactInfo &contact, uint32_t tag);
   void writeOKFrame();
   void writeErrFrame(uint8_t err_code);
   void writeDisabledFrame();
@@ -246,6 +263,7 @@ private:
   }
 
   void checkCLIRescueCmd();
+  bool handleCommand(const char* text, uint32_t sender_timestamp, char* reply);
   void checkSerialInterface();
   bool isValidClientRepeatFreq(uint32_t f) const;
 
@@ -262,10 +280,12 @@ private:
   uint32_t ui_pending_status;     // UI-initiated status request (pub_key prefix)
   uint32_t ui_pending_ping_tag;   // tag for UI-initiated ping (trace) request
   unsigned long ui_pending_ping_start; // millis() when ping was sent
+  uint32_t ui_pending_path_tag;   // tag for UI-initiated path discovery
   uint32_t ui_discover_tag;       // tag for UI-initiated discovery scan
   uint32_t pending_req;   // pending _BINARY_REQ
   BaseSerialInterface *_serial;
-  AbstractUITask* _ui;
+  MeshEventListener* _listener;
+  DigitainoUI* _ui;
 
   ContactsIterator _iter;
   uint32_t _iter_filter_since;
@@ -275,6 +295,7 @@ private:
   bool _cli_rescue;
   bool send_unscoped;   // force un-scoped flood (instead of using send_scope)
   char cli_command[80];
+  char reply_buf[166];
   uint8_t app_target_ver;
   uint8_t *sign_data;
   uint32_t sign_data_len;
