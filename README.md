@@ -14,8 +14,8 @@ The device starts on the Home page. All other pages are opened from there, eithe
 
 - **Joystick**: move the selection, **ENTER** opens it
 - **CANCEL**: up one level; on the Home page it opens the menu
-- **Hold CANCEL** (1 s): back to Home from anywhere (except while the composer holds text, so a draft is never lost)
-- **Hold ENTER** (1 s): quick actions from any page except the composer: mute, GPS, signal probe, send advert, power off
+- **Hold CANCEL** (1 s): back to Home from anywhere (except while the keyboard holds text, so a draft is never lost)
+- **Hold ENTER** (1 s): quick actions from any page except the keyboard: mute, GPS, signal probe, send advert, power off
 
 ### Home
 
@@ -23,28 +23,22 @@ Four panels: **Messages** (unread count, the two conversations that last receive
 
 ### Menu
 
-Messages (Chats, Quick messages), Mesh nodes (Contacts, Signals, Nearby scan, Recently heard, Send advert), Weather, Location (GPS, Navigation), Radio (Radio status, Packet log), Settings and Power off (asks first). The date is shown in its header.
+Messages, Mesh nodes (Contacts, Signals, Nearby scan, Recently heard, Send advert), Weather, Location (GPS, Navigation), Radio (Radio status, Packet log), Settings and Power off (asks first). The date is shown in its header.
 
 ### Messages
 
-Scrollable message log with channel filtering (LEFT/RIGHT to cycle filters). Messages are displayed oldest-at-top / newest-at-bottom. In channel-specific views, the redundant channel name is omitted from each line to save space. Delivery status, repeat counts, and last-hop hash prefixes are shown. Prefix stays fixed while message text scrolls horizontally on selection. A dim `...` hint appears at the bottom when on the last message to indicate compose is below.
+The conversations found in the message log (the last 16 messages): one per channel and one per person, newest activity first, with unread count and age. ENTER opens one, `+ New message` picks a channel or a person first (LEFT/RIGHT switches between the two lists). If two contacts have the same name, the start of their public key is shown before it.
 
-**Quick-Send Compose** (DOWN past last message, or UP dismisses back):
-- In a filtered channel/DM tab: opens an overlay with `[Keyboard]` (full compose) and preset quick messages for one-tap sending
-- In the "All" tab: opens a Channel/DM chooser, then proceeds to channel or contact selection and compose
-- After sending, the message list scrolls to the latest message and returns to the matching filter tab
+**Chat**: the messages, oldest first, word-wrapped. LEFT/RIGHT goes to the previous/next conversation. Marks: `<XX>` received via repeater XX, `(D)` delivered, `(N)` N repeats heard, `(-)` sent and nothing confirmed yet. ENTER on a message offers:
+- **Reply**, or **Reply privately** to the sender of a channel message who is in the contacts
+- **Details**: time, sender and recipient, each hop, signal, delivery and the repeaters heard. ENTER on a repeater searches the path to it
+- **Resend**, for an own message that was neither delivered nor repeated
 
-**Message Detail** (ENTER on a message):
-- Full word-wrapped text (up to 160 characters), timestamp, sender/recipient, hop count
-- Signal info (RSSI and SNR) for received messages
-- Path chain with per-repeater selection (LEFT/RIGHT to highlight individual hops)
-- Sent message tracking: repeat count, heard-by repeater list with per-repeater signal
-- DM delivery receipts (Delivered / Pending)
-- Reply options: Reply on channel, Reply DM, or Resend
+**Reply**: type a message, send a quick reply with one press, or send the GPS position (asks first).
 
-### Quick Msg
+**Keyboard**: holding a direction repeats it. CANCEL asks before it discards text.
 
-Preset quick messages loaded from `/presets.txt` on the device filesystem (one per line). Includes options to compose custom messages, reply DM, send GPS coordinates, and send to channels. Presets can be added, edited, and deleted from the menu.
+**Quick replies**: up to seven, added, edited and deleted under `Manage quick replies` at the end of the reply list.
 
 ### Contacts
 
@@ -176,7 +170,7 @@ Flash output: `.pio/build/WioTrackerL1_companion_radio_ble/firmware.zip`
 
 ## Configuration
 
-Create `/presets.txt` on the device's internal filesystem (one message per line) to customize quick message presets.
+The quick replies are stored in `/presets.txt` on the device's internal filesystem, one per line (seven lines, up to 47 bytes each; a blank line is an empty slot).
 
 ## License
 
