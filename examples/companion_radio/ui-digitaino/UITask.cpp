@@ -612,7 +612,7 @@ class HomeScreen : public UIScreen {
     // First pass: favorites
     for (int i = 0; i < n && _ct_count < 64; i++) {
       ContactInfo ci;
-      if (the_mesh.getContactByIdx(i, ci) && (ci.flags & 0x01)) {
+      if (the_mesh.getSavedContact(i, ci) && (ci.flags & 0x01)) {
         if (_ct_filter == 1 && ci.type != ADV_TYPE_CHAT) continue;
         if (_ct_filter == 2 && ci.type != ADV_TYPE_REPEATER) continue;
         _ct_sorted[_ct_count++] = i;
@@ -623,7 +623,7 @@ class HomeScreen : public UIScreen {
     int nonfav_start = _ct_count;
     for (int i = 0; i < n && _ct_count < 64; i++) {
       ContactInfo ci;
-      if (the_mesh.getContactByIdx(i, ci) && !(ci.flags & 0x01)) {
+      if (the_mesh.getSavedContact(i, ci) && !(ci.flags & 0x01)) {
         if (_ct_filter == 1 && ci.type != ADV_TYPE_CHAT) continue;
         if (_ct_filter == 2 && ci.type != ADV_TYPE_REPEATER) continue;
         _ct_sorted[_ct_count++] = i;
@@ -636,11 +636,11 @@ class HomeScreen : public UIScreen {
       for (int i = 1; i < count; i++) {
         uint16_t key = arr[i];
         ContactInfo ci_key;
-        the_mesh.getContactByIdx(key, ci_key);
+        the_mesh.getSavedContact(key, ci_key);
         int j = i - 1;
         while (j >= 0) {
           ContactInfo ci_j;
-          the_mesh.getContactByIdx(arr[j], ci_j);
+          the_mesh.getSavedContact(arr[j], ci_j);
           if (ci_j.lastmod >= ci_key.lastmod) break;
           arr[j + 1] = arr[j];
           j--;
@@ -657,7 +657,7 @@ class HomeScreen : public UIScreen {
     rebuildContactsSorted();
     ContactInfo ci;
     for (int i = 0; i < _ct_count; i++) {
-      if (the_mesh.getContactByIdx(_ct_sorted[i], ci) && strcmp(ci.name, name) == 0) {
+      if (the_mesh.getSavedContact(_ct_sorted[i], ci) && strcmp(ci.name, name) == 0) {
         _ct_sel = i;
         return;
       }
@@ -679,7 +679,7 @@ class HomeScreen : public UIScreen {
   bool getContactByKey(const uint8_t* pub_key, ContactInfo& out_ci) {
     int n = the_mesh.getNumContacts();
     for (int i = 0; i < n; i++) {
-      if (the_mesh.getContactByIdx(i, out_ci) && memcmp(out_ci.id.pub_key, pub_key, PUB_KEY_SIZE) == 0) {
+      if (the_mesh.getSavedContact(i, out_ci) && memcmp(out_ci.id.pub_key, pub_key, PUB_KEY_SIZE) == 0) {
         return true;
       }
     }
@@ -697,7 +697,7 @@ class HomeScreen : public UIScreen {
     int matches = 0;
     ContactInfo ci;
     for (int i = 0; i < n; i++) {
-      if (the_mesh.getContactByIdx(i, ci) && memcmp(ci.id.pub_key, mkey, mlen) == 0) {
+      if (the_mesh.getSavedContact(i, ci) && memcmp(ci.id.pub_key, mkey, mlen) == 0) {
         if (++matches > 1) return NULL;  // ambiguous prefix — don't guess
         strncpy(buf, ci.name, buflen - 1);
         buf[buflen - 1] = '\0';
@@ -3566,7 +3566,7 @@ public:
           int y = TOP_BAR_H + 10;
           for (int v = scroll_top; v < scroll_top + visible && v < _ct_count; v++, y += 10) {
             ContactInfo ci;
-            if (the_mesh.getContactByIdx(_ct_sorted[v], ci)) {
+            if (the_mesh.getSavedContact(_ct_sorted[v], ci)) {
               if (v == _ct_sel && !_sb_active) {
                 display.setColor(UIColor::title_txt);
                 display.setCursor(0, y);
@@ -5143,7 +5143,7 @@ public:
         }
         if (c == KEY_ENTER) {
           ContactInfo ci;
-          if (the_mesh.getContactByIdx(_ct_sorted[_ct_sel], ci)) {
+          if (the_mesh.getSavedContact(_ct_sorted[_ct_sel], ci)) {
             memcpy(_ct_action_key, ci.id.pub_key, PUB_KEY_SIZE);
             _ct_action = true;
             _ct_action_sel = 0;
@@ -5672,7 +5672,7 @@ public:
                 ContactInfo ci;
                 int n = the_mesh.getNumContacts();
                 for (int i = 0; i < n; i++) {
-                  if (the_mesh.getContactByIdx(i, ci) && strcmp(ci.name, sender_name) == 0) {
+                  if (the_mesh.getSavedContact(i, ci) && strcmp(ci.name, sender_name) == 0) {
                     _task->startDMCompose(ci);
                     return true;
                   }
@@ -5690,7 +5690,7 @@ public:
             ContactInfo ci;
             int n = the_mesh.getNumContacts();
             for (int i = 0; i < n; i++) {
-              if (the_mesh.getContactByIdx(i, ci) && strcmp(ci.name, entry.contact_name) == 0) {
+              if (the_mesh.getSavedContact(i, ci) && strcmp(ci.name, entry.contact_name) == 0) {
                 _task->startDMCompose(ci);
                 return true;
               }
@@ -5711,7 +5711,7 @@ public:
               ContactInfo ci;
               int n = the_mesh.getNumContacts();
               for (int i = 0; i < n; i++) {
-                if (the_mesh.getContactByIdx(i, ci) && strcmp(ci.name, entry.contact_name) == 0) {
+                if (the_mesh.getSavedContact(i, ci) && strcmp(ci.name, entry.contact_name) == 0) {
                   uint32_t ts = the_mesh.getRTCClock()->getCurrentTimeUnique();
                   uint32_t expected_ack = 0;
                   uint32_t est_timeout = 0;
@@ -5801,7 +5801,7 @@ public:
                 int n = the_mesh.getNumContacts();
                 bool found = false;
                 for (int i = 0; i < n; i++) {
-                  if (the_mesh.getContactByIdx(i, ci) && strcmp(ci.name, dm_name) == 0) {
+                  if (the_mesh.getSavedContact(i, ci) && strcmp(ci.name, dm_name) == 0) {
                     _msg_compose_menu = false;
                     _task->startDMCompose(ci);
                     found = true;
@@ -5841,7 +5841,7 @@ public:
                 int n = the_mesh.getNumContacts();
                 bool found = false;
                 for (int i = 0; i < n; i++) {
-                  if (the_mesh.getContactByIdx(i, ci) && strcmp(ci.name, dm_name) == 0) {
+                  if (the_mesh.getSavedContact(i, ci) && strcmp(ci.name, dm_name) == 0) {
                     uint32_t ts = the_mesh.getRTCClock()->getCurrentTimeUnique();
                     uint32_t expected_ack = 0;
                     uint32_t est_timeout = 0;
@@ -6740,7 +6740,7 @@ class ContactSelectScreen : public UIScreen {
     int total = the_mesh.getNumContacts();
     ContactInfo ci;
     for (int i = 0; i < total && _num_filtered < MAX_FILTERED_CONTACTS; i++) {
-      if (the_mesh.getContactByIdx(i, ci) && ci.type == ADV_TYPE_CHAT) {
+      if (the_mesh.getSavedContact(i, ci) && ci.type == ADV_TYPE_CHAT) {
         _filtered[_num_filtered++] = i;
       }
     }
@@ -6784,7 +6784,7 @@ public:
           display.print(">");
         }
         display.setColor(i == _contact_sel ? UIColor::title_txt : UIColor::secondary_txt);
-        if (the_mesh.getContactByIdx(_filtered[i], ci)) {
+        if (the_mesh.getSavedContact(_filtered[i], ci)) {
           // Ellipsize: a long name must not wrap onto the row below
           display.drawTextEllipsized(8, y, display.width() - 8, ci.name);
         }
@@ -6811,7 +6811,7 @@ public:
     }
     if (c == KEY_ENTER) {
       ContactInfo ci;
-      if (the_mesh.getContactByIdx(_filtered[_contact_sel], ci)) {
+      if (the_mesh.getSavedContact(_filtered[_contact_sel], ci)) {
         if (_task->_preset_pending) {
           // Send pending preset as DM to selected contact
           _task->sendPresetDM(ci);

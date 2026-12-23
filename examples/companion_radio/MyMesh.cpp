@@ -563,7 +563,7 @@ int MyMesh::lookupUniqueContact(const uint8_t* prefix, uint8_t len, ContactInfo&
   int n = getNumContacts();
   ContactInfo ci;
   for (int i = 0; i < n; i++) {
-    if (getContactByIdx(i, ci) && memcmp(ci.id.pub_key, prefix, len) == 0) {
+    if (getSavedContact(i, ci) && memcmp(ci.id.pub_key, prefix, len) == 0) {
       out = ci;
       if (++matches >= 2) break;  // ambiguous — no need to keep counting
     }

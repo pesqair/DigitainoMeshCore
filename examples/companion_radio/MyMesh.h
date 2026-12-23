@@ -118,6 +118,9 @@ public:
   int sendStatusReq(const ContactInfo& contact, uint32_t& est_timeout);
   int sendPing(const ContactInfo& contact, uint32_t& est_timeout);
   void startDiscoveryScan(uint32_t tag);
+  // The idx'th saved contact, for 0 <= idx < getNumContacts(). getContactByIdx() also counts the
+  // MAX_ANON_CONTACTS reserved slots at the start of the table, which getNumContacts() leaves out.
+  bool getSavedContact(int idx, ContactInfo& contact) { return getContactByIdx(idx + MAX_ANON_CONTACTS, contact); }
   // Returns how many contacts match the given pub_key prefix (counting stops at 2,
   // so 2 means "2 or more"); fills 'out' when the match is unique. The ping engine
   // uses this so a short hash prefix can't silently resolve to the wrong same-prefix node.
