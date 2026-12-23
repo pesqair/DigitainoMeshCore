@@ -32,6 +32,8 @@ static const int BATTERY_H = 11;
 // bars is 0..4 (values outside are clamped). H is the glyph height: 10 in a
 // status bar row, 7 or 8 in a list row.
 void drawSignalBars(DisplayDriver& d, int x, int y, int bars, bool up_arrow, int H);
+// Bars for an SNR in quarter dB, as the radio reports it: 0..4.
+int snrToBars(int8_t snr_x4);
 void drawBattery(DisplayDriver& d, int x, int y, int percent);
 // Draws at most max_chars characters, cutting without an ellipsis.
 void drawTextClipped(DisplayDriver& d, int x, int y, int max_chars, const char* str);

@@ -117,6 +117,12 @@ public:
   int sendTelemetryReq(const ContactInfo& contact, uint32_t& est_timeout);
   int sendStatusReq(const ContactInfo& contact, uint32_t& est_timeout);
   int sendPing(const ContactInfo& contact, uint32_t& est_timeout);
+  // The UI no longer waits for the answer to its status or telemetry request
+  void endUIRequest() {
+    if (ui_pending_telemetry != 0) ui_ended_telemetry = ui_pending_telemetry;
+    if (ui_pending_status != 0) ui_ended_status = ui_pending_status;
+    ui_pending_telemetry = ui_pending_status = 0;
+  }
   void startDiscoveryScan(uint32_t tag);
   // The idx'th saved contact, for 0 <= idx < getNumContacts(). getContactByIdx() also counts the
   // MAX_ANON_CONTACTS reserved slots at the start of the table, which getNumContacts() leaves out.
@@ -277,7 +283,9 @@ private:
   uint32_t pending_status;
   uint32_t pending_telemetry, pending_discovery;   // pending _TELEMETRY_REQ
   uint32_t ui_pending_telemetry;  // UI-initiated telemetry request
+  uint32_t ui_ended_telemetry;    // tag of the last one that was given up: its answer may still come
   uint32_t ui_pending_status;     // UI-initiated status request (pub_key prefix)
+  uint32_t ui_ended_status;       // sender of the last one that was given up: its answer may still come
   uint32_t ui_pending_ping_tag;   // tag for UI-initiated ping (trace) request
   unsigned long ui_pending_ping_start; // millis() when ping was sent
   uint32_t ui_pending_path_tag;   // tag for UI-initiated path discovery

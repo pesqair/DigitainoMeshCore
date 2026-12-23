@@ -28,6 +28,7 @@
 #include <helpers/BaseChatMesh.h>
 
 class MessagesScreen;
+class NodesScreen;
 
 class UITask : public DigitainoUI {
   DisplayDriver* _display;
@@ -60,6 +61,7 @@ class UITask : public DigitainoUI {
   UIScreen* menu;          // main menu and quick actions
   UIScreen* home;          // all other pages (HomeScreen)
   MessagesScreen* messages;
+  NodesScreen* nodes = NULL;   // the mesh can call before begin()
   UIScreen* curr;
   UIScreen* _page_return;  // where Back from a page's top level goes: dashboard or menu
 
@@ -124,8 +126,15 @@ public:
   void gotoMenu(bool keep_position);
   void openPage(uint8_t page, UIScreen* from);
   void closePage();
-  void backToPage() { setCurrScreen(home); }   // from Messages opened on the Contacts page
   void guardEnter() { _enter_guard_start = millis(); }   // ignore Enter for a moment
+  void refresh() { _next_refresh = 0; }   // draw again now
+
+  // Mesh nodes (list: a NodesScreen::View), and what it needs from the other screens
+  void openNodes(uint8_t list, UIScreen* from);
+  void backToNodes();          // from Messages opened on a contact's card
+  void backToMessages();       // from a path search
+  void navigateTo(float lat, float lon, const char* name);
+  void postponeAutoPing();
 
   // Messages, and what it needs from the other screens
   void openMessages(UIScreen* from);
@@ -133,9 +142,10 @@ public:
   void replyTo(const ContactInfo& contact);
   void askLocation(const ContactInfo& contact);
   void showPathSearch(const ContactInfo& contact, uint32_t est_timeout);
-  bool drawStatusBar(DisplayDriver& display);   // true while something in it is animated
+  // True while something in it is animated. noise_floor: instead of the best repeater
+  bool drawStatusBar(DisplayDriver& display, bool noise_floor = false);
   int32_t tzSecs() const;
-  int sortedPeople(uint16_t* out, int max);     // chat contacts as the Contacts page sorts them
+  int sortedPeople(uint16_t* out, int max);     // chat contacts in the order of the Contacts list
   ConvLog msgLog();
   void markRead(const ConvId& conv);
 
@@ -147,8 +157,10 @@ public:
   void onTelemetryResponse(const ContactInfo& contact, float voltage, float temperature, float gps_lat = 0, float gps_lon = 0) override;
   void onStatusResponse(const ContactInfo& contact, uint32_t uptime_secs, uint16_t batt_mv) override;
   void onPingResponse(uint32_t latency_ms, float snr_there, float snr_back) override;
-  void onDiscoverResponse(uint8_t node_type, int8_t snr_x4, int16_t rssi, uint8_t path_len, const uint8_t* pub_key, uint8_t pub_key_len) override;
+  void onDiscoverResponse(uint8_t node_type, int8_t rx_snr_x4, int8_t tx_snr_x4, int16_t rssi, uint8_t path_len, const uint8_t* pub_key, uint8_t pub_key_len) override;
   void showAlert(const char* text, int duration_millis);
+  bool canPing(const SignalEntry& se) const;   // false: not in the contacts
+  bool setKnownWatched(const uint8_t* hash, uint8_t len, bool on);
   bool setWatchedSignal(const SignalEntry& se, bool on);  // repeater watch toggle (persisted)
   int  getMsgCount();   // unread messages in the log
   bool hasDisplay() const { return _display != NULL; }
@@ -163,7 +175,7 @@ public:
 #endif
   }
 
-  void startSignalProbe(bool manual = true);
+  bool startSignalProbe(bool manual = true);   // false: refused
   void sendAdvert();
   void toggleBuzzer();
   bool getGPSState();

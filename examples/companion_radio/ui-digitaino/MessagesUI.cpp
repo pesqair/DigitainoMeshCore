@@ -69,7 +69,7 @@ void MessagesScreen::pop(uint8_t levels) {
 void MessagesScreen::leave() {
   bool from_contacts = _stack[0] == V_REPLY;
   reset();
-  if (from_contacts) _task->backToPage();
+  if (from_contacts) _task->backToNodes();
   else _task->closePage();
 }
 
@@ -348,8 +348,9 @@ bool MessagesScreen::sendPosition() {
 }
 
 void MessagesScreen::openLocation(const ContactInfo& contact) {
+  if (!hasFix()) return;   // before anything that is open here is lost
   reset();
-  if (!setTarget(convPerson(contact.id.pub_key, contact.name)) || !hasFix()) return;
+  if (!setTarget(convPerson(contact.id.pub_key, contact.name))) return;
   _stack[0] = V_REPLY;
   _only_location = true;
   ask("Send location?");
@@ -859,8 +860,7 @@ void MessagesScreen::findPath() {
     _task->showAlert("Send failed", ALERT_MS);
     return;
   }
-  reset();
-  _task->showPathSearch(ci, est_timeout);
+  _task->showPathSearch(ci, est_timeout);   // Back from there returns to these details
 }
 
 void MessagesScreen::openKeyboard(const char* initial, uint8_t max_len, bool saves) {

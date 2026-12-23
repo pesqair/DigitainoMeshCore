@@ -27,6 +27,7 @@ public:
   void openLocation(const ContactInfo& contact);
   void reset();
 
+  bool isAtTop() const { return _depth == 0; }
   // Only looking at messages: a weather alert may take the screen
   bool isIdle() const { return view() == V_CHATS || view() == V_CHAT; }
   bool isKeyboard() const { return view() == V_KEYBOARD; }
