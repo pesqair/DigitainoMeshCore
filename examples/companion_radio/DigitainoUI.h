@@ -4,6 +4,10 @@
 #include <helpers/CompanionNodePrefs.h>
 #include <helpers/ContactInfo.h>
 
+// A clock at or before this (2026-01-01) was never set: boards without an RTC chip start at
+// 2024-05-15 and count up from there until GPS or the phone sets the time.
+static const uint32_t CLOCK_SET_AFTER = 1767225600;
+
 /**
  * \brief  Base of the fork's on-device UI (ui-digitaino).
  *

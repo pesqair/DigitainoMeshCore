@@ -2,10 +2,14 @@
 #include <math.h>
 #include <helpers/TxtDataHelpers.h>
 #include <helpers/AdvertDataHelpers.h>
+#include <RTClib.h>
 #include "../MyMesh.h"
 #include "target.h"
-#ifdef ENABLE_WIFI_INTERFACE
-  #include <WiFi.h>
+#include "Dashboard.h"
+#include "MenuTree.h"
+
+#if !UI_HAS_JOYSTICK
+  #error "ui-digitaino needs a joystick (UI_HAS_JOYSTICK=1): its screens ignore NEXT/PREV/SELECT"
 #endif
 
 #define BOOT_SCREEN_MILLIS   3000   // 3 seconds
@@ -17,16 +21,12 @@
 #endif
 
 #define LONG_PRESS_MILLIS   1200
+#define RESCUE_WINDOW_MILLIS  8000   // after startup, a long press on the joystick enters CLI rescue
+#define ENTER_GUARD_MILLIS     350   // after a screen change, so a double-tap can't act on the new screen
 #define TOP_BAR_H           14   // height of always-visible top bar
 
 #ifndef UI_RECENT_LIST_SIZE
   #define UI_RECENT_LIST_SIZE 4
-#endif
-
-#if UI_HAS_JOYSTICK
-  #define PRESS_LABEL "press Enter"
-#else
-  #define PRESS_LABEL "long press"
 #endif
 
 #ifndef PRESET_MSG_COUNT
@@ -294,15 +294,18 @@ public:
 
   void poll() override {
     if (millis() >= dismiss_after) {
-      _task->gotoHomeScreen();
+      _task->gotoDashboard();
     }
   }
 };
 
+// The pages opened from the dashboard and the menu. They all live in this one class until
+// each gets its own screen.
 class HomeScreen : public UIScreen {
   friend class UITask;
+  friend class DashboardScreen;
+  friend class MenuScreen;
   enum HomePage {
-    FIRST,
     MESSAGES,
 #if MESHWX_WEATHER
     WEATHER,
@@ -321,10 +324,7 @@ class HomeScreen : public UIScreen {
 #if UI_SENSORS_PAGE == 1
     SENSORS,
 #endif
-    SETTINGS,
-    ADVERT,
-    SHUTDOWN,
-    Count    // keep as last
+    SETTINGS
   };
 
   UITask* _task;
@@ -344,7 +344,6 @@ class HomeScreen : public UIScreen {
   uint8_t _msg_detail_scroll; // scroll offset within detail items
   bool _msg_reply_menu;     // true = showing reply type selection (channel msgs only)
   uint8_t _msg_reply_sel;   // 0 = Reply Ch, 1 = Reply DM
-  bool _shutdown_init;
   bool _show_voltage;
   bool _show_speed;
   bool _show_snr;
@@ -374,7 +373,7 @@ class HomeScreen : public UIScreen {
   bool _nav_has_waypoint;
   float _nav_wp_lat, _nav_wp_lon;  // decimal degrees
   char _nav_wp_name[12];           // truncated contact name
-  bool _page_active;
+  bool _page_active;               // cleared by a page to close itself, see handleInput()
   uint8_t _settings_sel;
   // Radio page TX power edit state
   bool _radio_edit_mode;          // true = currently adjusting TX power
@@ -510,6 +509,7 @@ class HomeScreen : public UIScreen {
   // Signals page state
   uint8_t _sig_sel;
   bool _sig_action;
+  uint8_t _sig_action_id;      // the repeater whose action card is open
   uint8_t _sig_action_sel;
   uint8_t _sig_detail_scroll;
 
@@ -524,21 +524,6 @@ class HomeScreen : public UIScreen {
   char _wx_code[5] = "";
   uint8_t _wx_pos = 0;         // letter being changed
   bool _wx_blink = false;      // flips every render: the "!" of an alert over us
-
-  // Interactive status bar
-  enum StatusBarItem : uint8_t {
-    SB_CLOCK, SB_GPS, SB_ENVELOPE, SB_SPEED,
-    SB_SIGNAL, SB_MUTE, SB_BATTERY
-  };
-  struct SBSlot { StatusBarItem type; int x; int w; };
-  #define SB_MAX_SLOTS 7
-  SBSlot _sb_slots[SB_MAX_SLOTS];
-  uint8_t _sb_count = 0;
-  bool _sb_active = false;    // true = user is focused on status bar
-  int8_t _sb_sel = 0;         // which slot is selected (0..count-1)
-  uint8_t _sb_prev_page = 0;  // page before entering status bar
-  bool _sb_prev_active = false; // page_active before entering status bar
-  bool _sb_return = false;    // true = current page was launched from status bar
 
   // Build message filter options by scanning message log for unique channel_idx values and DM contacts
   void rebuildMsgFilters() {
@@ -764,6 +749,56 @@ class HomeScreen : public UIScreen {
     return m;  // 0 = none, 2 = ambiguous
   }
 
+  static bool clockIsSet(uint32_t now) { return now > CLOCK_SET_AFTER; }
+
+  // "Tue 23 Dec", or an empty string while the clock is not set
+  void formatDate(char* buf, size_t len) const {
+    static const char* const days[] = {"Sun","Mon","Tue","Wed","Thu","Fri","Sat"};
+    static const char* const months[] = {"Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"};
+    uint32_t now = _rtc->getCurrentTime();
+    buf[0] = 0;
+    if (!clockIsSet(now)) return;
+    DateTime dt(now + tzSecs());
+    snprintf(buf, len, "%s %d %s", days[dt.dayOfTheWeek()], dt.day(), months[dt.month() - 1]);
+  }
+
+  static int snrToBars(int8_t snr_x4) {
+    float snr = (float)snr_x4 / 4.0f;
+    return snr > 10 ? 4 : snr > 5 ? 3 : snr > 0 ? 2 : snr > -10 ? 1 : 0;
+  }
+
+  // Repeaters not heard for this long are dropped; sooner while moving
+  unsigned long signalPruneMs() const {
+    unsigned int td = 1;
+#if ENV_INCLUDE_GPS == 1
+    if (_task->_motion_mode == 2) { td = 2; }
+    else if (_task->_motion_mode == 3) { td = 4; }
+    else if (_task->_motion_mode == 1) {
+      LocationProvider* nmea = sensors.getLocationProvider();
+      if (nmea != NULL && nmea->isValid()) {
+        float speed_mph = speedMph(nmea);
+        if (speed_mph >= 25.0f) td = 4;
+        else if (speed_mph >= 5.0f) td = 2;
+      }
+    }
+#endif
+    // Phone motion hint boosts pruning cadence even when the radio's GPS is off
+    { uint8_t pd = _task->phoneMotionDivisor(); if (pd > td) td = pd; }
+    return 300000UL / td;
+  }
+
+#if ENV_INCLUDE_GPS == 1
+  static float speedMph(LocationProvider* nmea) { return nmea->getSpeed() / 1000.0f * 1.15078f; }   // from knots * 1000
+  static bool isMoving(float speed_mph) { return speed_mph > 2.0f; }
+  static const char* headingText(LocationProvider* nmea) {
+    static const char* const dirs[] = {"N","NE","E","SE","S","SW","W","NW"};
+    int di = ((int)(nmea->getCourse() / 1000.0f + 22.5f) % 360) / 45;
+    if (di < 0) di = 0;
+    if (di > 7) di = 7;
+    return dirs[di];
+  }
+#endif
+
   // Renders vertical battery icon (5px wide x 12px tall) at right_edge.
   // Returns new right_x (left edge of battery area) for further right-zone packing.
   int renderVerticalBattery(DisplayDriver& display, int right_edge, uint16_t batteryMilliVolts) {
@@ -808,9 +843,6 @@ class HomeScreen : public UIScreen {
   }
 
   void renderStatusBar(DisplayDriver& display) {
-    _sb_count = 0;
-    SBSlot right_tmp[3]; uint8_t rc = 0;
-
     display.setColor(UIColor::primary_txt);
     display.setTextSize(1);
 
@@ -818,9 +850,7 @@ class HomeScreen : public UIScreen {
     int right_x = display.width();
 
     // 1. Vertical battery
-    int batt_x_before = right_x;
     right_x = renderVerticalBattery(display, right_x, _task->getBattMilliVoltsAvg());
-    right_tmp[rc++] = {SB_BATTERY, right_x, batt_x_before - right_x};
 
     // 2. Mute icon (8x8, shown when buzzer is quiet)
 #ifdef PIN_BUZZER
@@ -828,7 +858,6 @@ class HomeScreen : public UIScreen {
       right_x -= 8;
       display.setColor(UIColor::warning_txt);
       display.drawXbm(right_x, 3, muted_icon, 8, 8);
-      right_tmp[rc++] = {SB_MUTE, right_x, 8};
       right_x -= 2;
     }
 #endif
@@ -837,7 +866,6 @@ class HomeScreen : public UIScreen {
     // Unified layout: AA ▼[BARS] ▲[BARS] [mute][bat]
     // Draw order (right-to-left): TX bars, RX bars, hex ID
     if (_show_snr) {
-      int sig_start = right_x;
       int bars_w = 11;
       int bars_y = 3;
 
@@ -849,24 +877,7 @@ class HomeScreen : public UIScreen {
       bool tx_blink_on = tx_recent ? blink_phase : true;
       if (rx_recent || tx_recent) _needs_fast_refresh = true;
 
-      // Motion-aware prune threshold
-      unsigned long prune_ms = 300000UL;
-      unsigned int ptd = 1;
-#if ENV_INCLUDE_GPS == 1
-      if (_task->_motion_mode == 2) { ptd = 2; }
-      else if (_task->_motion_mode == 3) { ptd = 4; }
-      else if (_task->_motion_mode == 1) {
-        LocationProvider* nmea = sensors.getLocationProvider();
-        if (nmea != NULL && nmea->isValid()) {
-          float speed_mph = nmea->getSpeed() / 1000.0f * 1.15078f;
-          if (speed_mph >= 25.0f) ptd = 4;
-          else if (speed_mph >= 5.0f) ptd = 2;
-        }
-      }
-#endif
-      // Phone motion hint boosts pruning cadence even when the radio's GPS is off
-      { uint8_t pd = _task->phoneMotionDivisor(); if (pd > ptd) ptd = pd; }
-      prune_ms /= ptd;
+      unsigned long prune_ms = signalPruneMs();
 
       // Prune stale entries (>prune_ms since last heard). UITask::loop() also prunes
       // every pass; this keeps the bars honest within a single frame too.
@@ -894,12 +905,7 @@ class HomeScreen : public UIScreen {
           display.fillRect(bars_x, bars_y + 2, 5, 1);
         }
         if (entry.has_tx) {
-          int tx_bars = 0;
-          float tx_snr = (float)entry.tx_snr_x4 / 4.0f;
-          if (tx_snr > 10) tx_bars = 4;
-          else if (tx_snr > 5) tx_bars = 3;
-          else if (tx_snr > 0) tx_bars = 2;
-          else if (tx_snr > -10) tx_bars = 1;
+          int tx_bars = snrToBars(entry.tx_snr_x4);
           for (int b = 0; b < 4; b++) {
             int bh = 3 + b * 2;
             int bx = bars_x + b * 3;
@@ -927,12 +933,7 @@ class HomeScreen : public UIScreen {
         right_x -= 1;  // gap between TX and RX
 
         // Compute RX bars from entry
-        int rx_bars = 0;
-        float rx_snr = (float)entry.rx_snr_x4 / 4.0f;
-        if (rx_snr > 10) rx_bars = 4;
-        else if (rx_snr > 5) rx_bars = 3;
-        else if (rx_snr > 0) rx_bars = 2;
-        else if (rx_snr > -10) rx_bars = 1;
+        int rx_bars = snrToBars(entry.rx_snr_x4);
 
         // Draw RX bars with down-arrow (▼) on bar 0
         right_x -= bars_w;
@@ -969,12 +970,7 @@ class HomeScreen : public UIScreen {
         _needs_fast_refresh = true;
 
         // Compute RX bars from live data
-        int rx_bars = 0;
-        float snr = (float)_task->_last_rx_snr_x4 / 4.0f;
-        if (snr > 10) rx_bars = 4;
-        else if (snr > 5) rx_bars = 3;
-        else if (snr > 0) rx_bars = 2;
-        else if (snr > -10) rx_bars = 1;
+        int rx_bars = snrToBars(_task->_last_rx_snr_x4);
 
         // Draw RX bars with down-arrow (▼)
         right_x -= bars_w;
@@ -1019,13 +1015,7 @@ class HomeScreen : public UIScreen {
         display.fillRect(bars_x_start, bars_y + 6, 11, 1);
       }
 
-      if (rc < 3) right_tmp[rc++] = {SB_SIGNAL, right_x, sig_start - right_x};
       right_x -= 1;
-    }
-
-    // Append right-zone slots in left-to-right order
-    for (int i = rc - 1; i >= 0; i--) {
-      if (_sb_count < SB_MAX_SLOTS) _sb_slots[_sb_count++] = right_tmp[i];
     }
 
     // === LEFT ZONE (packed from left edge) ===
@@ -1035,8 +1025,7 @@ class HomeScreen : public UIScreen {
     // 1. HH:MM clock
     {
       uint32_t now = _rtc->getCurrentTime();
-      if (now > 1577836800) {
-        int clk_x = left_x;
+      if (clockIsSet(now)) {
         uint32_t t = now + tzSecs();
         int mins = (t / 60) % 60;
         int hours = (t / 3600) % 24;
@@ -1046,7 +1035,6 @@ class HomeScreen : public UIScreen {
         display.setCursor(left_x, 3);
         display.print(clk);
         left_x += 5 * 6;  // 5 chars * 6px
-        if (_sb_count < SB_MAX_SLOTS) _sb_slots[_sb_count++] = {SB_CLOCK, clk_x, left_x - clk_x};
       }
     }
 
@@ -1054,7 +1042,6 @@ class HomeScreen : public UIScreen {
 #if ENV_INCLUDE_GPS == 1
     {
       bool gps_on = _task->getGPSState();
-      int gps_x = left_x;
       if (gps_on) {
         display.setColor(UIColor::secondary_txt);
         display.drawXbm(left_x, 3, sat_icon, 8, 8);
@@ -1074,7 +1061,6 @@ class HomeScreen : public UIScreen {
         display.drawXbm(left_x, 3, gps_off_icon, 8, 8);
         left_x += 9;
       }
-      if (_sb_count < SB_MAX_SLOTS) _sb_slots[_sb_count++] = {SB_GPS, gps_x, left_x - gps_x};
     }
 #endif
 
@@ -1083,7 +1069,6 @@ class HomeScreen : public UIScreen {
       int msg_count = _task->getMsgCount();
       if (left_x > 0) left_x += 2;
       if (left_x + 7 <= left_max) {
-        int env_x = left_x;
         if (msg_count > 0) {
           display.setColor(UIColor::title_txt);
           display.drawXbm(left_x, 5, envelope_icon, 7, 5);
@@ -1100,7 +1085,6 @@ class HomeScreen : public UIScreen {
           display.drawXbm(left_x, 5, envelope_read_icon, 7, 5);
           left_x += 8;
         }
-        if (_sb_count < SB_MAX_SLOTS) _sb_slots[_sb_count++] = {SB_ENVELOPE, env_x, left_x - env_x};
       }
     }
 
@@ -1124,39 +1108,34 @@ class HomeScreen : public UIScreen {
     if (_show_speed) {
       LocationProvider* nmea = sensors.getLocationProvider();
       if (nmea != NULL && nmea->isValid()) {
-        float speed_mph = nmea->getSpeed() / 1000.0f * 1.15078f;
-        if (speed_mph > 2.0f) {
-          static const char* hud_dirs[] = {"N","NE","E","SE","S","SW","W","NW"};
-          float course_deg = nmea->getCourse() / 1000.0f;
-          int di = ((int)(course_deg + 22.5f) % 360) / 45;
-          if (di < 0) di = 0;
-          if (di > 7) di = 7;
+        float speed_mph = speedMph(nmea);
+        if (isMoving(speed_mph)) {
           char spd[14];
-          snprintf(spd, sizeof(spd), "%.0f%s", speed_mph, hud_dirs[di]);
+          snprintf(spd, sizeof(spd), "%.0f%s", speed_mph, headingText(nmea));
           int sw = (int)strlen(spd) * 6;
           if (left_x > 0) left_x += 2;
           if (left_x + sw <= left_max) {
-            int spd_x = left_x;
             display.setColor(UIColor::primary_txt);
             display.setCursor(left_x, 3);
             display.print(spd);
             left_x += sw;
-            if (_sb_count < SB_MAX_SLOTS) _sb_slots[_sb_count++] = {SB_SPEED, spd_x, left_x - spd_x};
           }
         }
       }
     }
 #endif
+  }
 
-    // Draw focus indicator when status bar is active
-    if (_sb_active && _sb_count > 0) {
-      if (_sb_sel >= _sb_count) _sb_sel = _sb_count - 1;
-      if (_sb_sel >= 0 && _sb_sel < _sb_count) {
-        display.setColor(UIColor::secondary_txt);
-        display.fillRect(_sb_slots[_sb_sel].x, 13, _sb_slots[_sb_sel].w, 1);
-        _needs_fast_refresh = true;
-      }
-    }
+  // The status bar as it is drawn above every page and the menu. Returns true while something
+  // in it is animated.
+  bool drawTopBar(DisplayDriver& display) {
+    display.setColor(UIColor::title_bkg);
+    display.fillRect(0, 0, display.width(), 12);
+    _needs_fast_refresh = false;
+    display.setTextSize(1);
+    display.setColor(UIColor::primary_txt);
+    renderStatusBar(display);
+    return _needs_fast_refresh;
   }
 
   CayenneLPP sensors_lpp;
@@ -1305,63 +1284,6 @@ class HomeScreen : public UIScreen {
     for (int i = _settings_sel; i >= 0; i--) if (settingSelectable(items[i])) { _settings_sel = i; return; }
   }
 
-  // ---- Quick-jump launcher: a flat list of all pages to jump to directly ----
-  bool _launcher_active = false;
-  int _launcher_sel = 0;
-
-  // Short page title used by the launcher list (mirrors the carousel card titles).
-  const char* pageTitle(uint8_t page) const {
-    switch (page) {
-      case HomePage::FIRST:    return "Home";
-      case HomePage::MESSAGES: return "Messages";
-#if MESHWX_WEATHER
-      case HomePage::WEATHER:  return "Weather";
-#endif
-      case HomePage::PRESETS:  return "Quick Msg";
-      case HomePage::TRACE:    return "Contacts";
-      case HomePage::RECENT:   return "Recent";
-      case HomePage::SIGNALS:  return "Signals";
-      case HomePage::PACKETS:  return "Packets";
-      case HomePage::RADIO:    return "Radio";
-      case HomePage::NEARBY:   return "Nearby";
-#if ENV_INCLUDE_GPS == 1
-      case HomePage::GPS:      return "GPS";
-      case HomePage::NAV:      return "Navigation";
-#endif
-#if UI_SENSORS_PAGE == 1
-      case HomePage::SENSORS:  return "Sensors";
-#endif
-      case HomePage::SETTINGS: return "Settings";
-      case HomePage::ADVERT:   return "Advert";
-      case HomePage::SHUTDOWN: return "Hibernate";
-    }
-    return "?";
-  }
-
-  bool handleLauncherKey(char c) {
-    const int total = HomePage::Count;
-    if (_launcher_sel >= total) _launcher_sel = total - 1;
-    if (_launcher_sel < 0) _launcher_sel = 0;
-    if (c == KEY_UP)   { if (_launcher_sel > 0) _launcher_sel--; return true; }
-    if (c == KEY_DOWN) { if (_launcher_sel < total - 1) _launcher_sel++; return true; }
-    if (c == KEY_ENTER) {
-      _launcher_active = false;
-      _page = _launcher_sel;
-      if (_page == HomePage::FIRST) {
-        _page_active = false;   // Home dashboard is shown directly
-      } else {
-        _page_active = true;
-        if (_page == HomePage::MESSAGES) {
-          _msg_sel = 0xFF; _msg_sel_prev = 0xFF; _msg_scroll_px = 0; _msg_vscroll = 0;
-          _msg_compose_menu = false; _msg_target_menu = false; _msg_detail = false;
-        }
-      }
-      return true;
-    }
-    if (c == KEY_CANCEL || c == KEY_LEFT) { _launcher_active = false; return true; }
-    return true;  // consume other keys
-  }
-
 #if MESHWX_WEATHER
   // ---- Weather page (MeshWX): four views, LEFT/RIGHT between them, ENTER asks the bot ----
   enum WeatherView : uint8_t { WXV_NOW, WXV_FORECAST, WXV_ALERTS, WXV_SETUP, WXV_COUNT };
@@ -1436,58 +1358,57 @@ class HomeScreen : public UIScreen {
     }
   }
 
-  // One line for the home dashboard: an alert covering us, else the weather here.
-  // Returns true for an alert.
-  bool wxDashLine(char* out, size_t n, bool blink = true) {
+  // The dashboard's weather panel: the weather here (else the forecast), and an alert covering us
+  void wxFillDash(DashModel& m) {
     MeshWXClient& wx = _task->_wx;
-    uint8_t idx[MeshWXClient::MAX_WARNINGS];
-    if (wx.listWarnings(idx, true) > 0) {
-      const MeshWXClient::WarnSlot& s = wx.warnSlot(idx[0]);
-      char t[12] = "";
-      if (wx.timeValid() && s.expires_min > wx.nowMin()) wxSpan(t, sizeof(t), s.expires_min - wx.nowMin());
-      snprintf(out, n, "%c %s %s", (_wx_blink || !blink) ? '!' : ' ', meshwx::eventShortName(s.event), t);
-      return true;
-    }
+    const size_t n = sizeof(m.weather[0]);
+    m.weather_available = true;
+
     const MeshWXClient::ObsState& o = wx.obs();
+    const MeshWXClient::ForecastState& f = wx.forecast();
     if (o.valid) {
-      // as many of these as fit on the row, most important first
       const meshwx::ObsStation& st = o.st;
-      int len = 0;
-      out[0] = 0;
-      auto add = [&](const char* tok) {
-        int tl = strlen(tok);
-        if (tl == 0 || len + (len ? 1 : 0) + tl > 21 || len + tl + 2 > (int)n) return;
-        if (len) out[len++] = ' ';
-        memcpy(out + len, tok, tl);
-        len += tl;
-        out[len] = 0;
-      };
-      char part[16];
-      if (st.temp_f != meshwx::TEMP_UNKNOWN) { snprintf(part, sizeof(part), "%d\xF8", st.temp_f); add(part); }
-      add(meshwx::skyShort(st.sky));
-      if (st.wind_mph == 0) {
-        add("Calm");
-      } else if (st.wind_mph != meshwx::U8_UNKNOWN) {
-        if (st.gust_mph) snprintf(part, sizeof(part), "%s%ug%u", meshwx::compassLabel(st.wind_dir), st.wind_mph, st.gust_mph);
-        else snprintf(part, sizeof(part), "%s%u", meshwx::compassLabel(st.wind_dir), st.wind_mph);
-        add(part);
-      }
-      char icao[5];
+      if (st.temp_f != meshwx::TEMP_UNKNOWN) snprintf(m.weather[0], n, "%d\xF8 %s", st.temp_f, meshwx::skyShort(st.sky));
+      else snprintf(m.weather[0], n, "%s", meshwx::skyShort(st.sky));
+
+      const char* dir = meshwx::compassLabel(st.wind_dir);
+      if (st.wind_mph == 0) strcpy(m.weather[1], "Calm");
+      else if (st.wind_mph == meshwx::U8_UNKNOWN) m.weather[1][0] = 0;
+      else if (st.gust_mph) snprintf(m.weather[1], n, "%s%ug%u", dir, st.wind_mph, st.gust_mph);
+      else snprintf(m.weather[1], n, "%s %umph", dir, st.wind_mph);
+
+      char icao[5], age[4] = "";
       meshwx::stationIcao(st.station, icao);
-      add(icao);
-      return false;
-    }
-    const MeshWXClient::ForecastState& F = wx.forecast();
-    if (F.valid && F.fc.count > 0) {
-      const meshwx::ForecastPeriod& pd = F.fc.p[0];
+      if (wx.timeValid()) {
+        uint32_t now = wx.nowMin();
+        uikit::formatAge(age, sizeof(age), now > o.report_min ? (now - o.report_min) * 60 : 0);
+      }
+      snprintf(m.weather[2], n, "%s %s", icao, age);
+    } else if (f.valid && f.fc.count > 0) {
+      const meshwx::ForecastPeriod& pd = f.fc.p[0];
       char hi[6] = "--", lo[6] = "--";
       if (pd.high_f != meshwx::FC_TEMP_UNKNOWN) snprintf(hi, sizeof(hi), "%d", pd.high_f);
       if (pd.low_f != meshwx::FC_TEMP_UNKNOWN) snprintf(lo, sizeof(lo), "%d", pd.low_f);
-      snprintf(out, n, "Fcst %s/%s %s", hi, lo, meshwx::skyShort(pd.cond & 0x0F));
+      snprintf(m.weather[0], n, "Fcst %s", meshwx::skyShort(pd.cond & 0x0F));
+      snprintf(m.weather[1], n, "%s/%s", hi, lo);
     } else {
-      snprintf(out, n, "%s", wx.hasChannel() ? "Weather: no data" : "Weather: add #meshwx");
+      strcpy(m.weather[0], "No weather");
+      if (!wx.hasChannel()) strcpy(m.weather[1], "no #meshwx");
     }
-    return false;
+
+    uint8_t idx[MeshWXClient::MAX_WARNINGS];
+    if (wx.listWarnings(idx, true) > 0) {
+      // "TORNADO WATCH": the kind goes on its own line, so it is never cut off
+      const char* name = meshwx::eventShortName(wx.warnSlot(idx[0]).event);
+      const char* kind = strrchr(name, ' ');
+      if (kind) {
+        size_t len = min((size_t)(kind - name), n - 1);
+        memcpy(m.weather[1], name, len);
+        m.weather[1][len] = 0;
+      }
+      m.alert = true;
+      StrHelper::strncpy(m.alert_text, kind ? kind + 1 : name, sizeof(m.alert_text));
+    }
   }
 
   void wxRefresh() {
@@ -1696,7 +1617,7 @@ class HomeScreen : public UIScreen {
       int i = scroll + r;
       const MeshWXClient::WarnSlot& s = wx.warnSlot(idx[i]);
       int y = TOP_BAR_H + 10 + r * 10;
-      bool selected = i == _wx_sel && !_sb_active;
+      bool selected = i == _wx_sel;
       display.setColor(selected ? UIColor::title_txt : (s.affects ? UIColor::primary_txt : UIColor::secondary_txt));
       if (selected) { display.setCursor(0, y); display.print(">"); }
       if (s.affects) {
@@ -1929,7 +1850,7 @@ class HomeScreen : public UIScreen {
     for (int r = 0; r < WX_VISIBLE && scroll + r < WX_SETUP_ROWS; r++) {
       int i = scroll + r;
       int y = TOP_BAR_H + 10 + r * 10;
-      bool selected = i == _wx_sel && !_sb_active;
+      bool selected = i == _wx_sel;
       display.setColor(selected ? UIColor::title_txt : (i < WX_SETUP_ACTIONS ? UIColor::primary_txt : UIColor::secondary_txt));
       if (selected) { display.setCursor(0, y); display.print(">"); }
       wxSetupRow(i, buf, sizeof(buf));
@@ -1984,12 +1905,10 @@ class HomeScreen : public UIScreen {
     }
     if (c == KEY_UP) {
       if (_wx_sel > 0) _wx_sel--;
-      else enterStatusBar();
       return true;
     }
     if (c == KEY_DOWN) {
       if (_wx_sel + 1 < wxRowCount()) _wx_sel++;
-      else enterStatusBar();
       return true;
     }
     if (c == KEY_ENTER) {
@@ -2043,7 +1962,7 @@ public:
   HomeScreen(UITask* task, mesh::RTCClock* rtc, SensorManager* sensors, NodePrefs* node_prefs)
      : _task(task), _rtc(rtc), _sensors(sensors), _node_prefs(node_prefs), _page(0),
        _preset_sel(0), _msg_sel(0xFF), _msg_sel_prev(0xFF), _msg_scroll_px(0),
-       _msg_detail(false), _msg_detail_scroll(0), _msg_reply_menu(false), _msg_reply_sel(0), _shutdown_init(false), _show_voltage(node_prefs->ui_flags & 0x01), _show_speed(node_prefs->ui_flags & 0x04),
+       _msg_detail(false), _msg_detail_scroll(0), _msg_reply_menu(false), _msg_reply_sel(0), _show_voltage(node_prefs->ui_flags & 0x01), _show_speed(node_prefs->ui_flags & 0x04),
        _show_snr(node_prefs->ui_flags & 0x02), _beep_on_ble(node_prefs->ui_flags & 0x08), _auto_tx_check(!(node_prefs->ui_flags & 0x10)), _motion_mode_setting((node_prefs->ui_flags >> 5) & 0x03), _pkt_sel(0), _pkt_detail(false), _pkt_detail_scroll(0), _path_sel(-1), _max_speed(0), _odometer(0), _odo_last(0), _odo_last_lat(0), _odo_last_lon(0), _nav_screen_lock(false), _nav_has_waypoint(false),
        _page_active(false), _settings_sel(0), _radio_edit_mode(false), _radio_edit_power(0), _ct_filter(0), _msg_vscroll(0), _msg_filter(0), _msg_filter_count(0), _msg_compose_menu(false), _msg_compose_sel(0), _msg_target_menu(false), _msg_target_sel(0),
        _preset_target_choosing(false), _preset_target_sel(0), _preset_edit_mode(false), _preset_edit_sel(0),
@@ -2055,8 +1974,7 @@ public:
        _ct_gps_pending(false), _ct_gps_done(false), _ct_gps_no_fix(false),
        _scan_count(0), _scan_active(false), _scan_timeout(0), _scan_tag(0),
        _scan_sel(0), _scan_action(false), _scan_action_sel(0), _scan_action_count(0), _scan_detail_scroll(0),
-       _sig_sel(0), _sig_action(false), _sig_action_sel(0), _sig_detail_scroll(0),
-       _sb_count(0), _sb_active(false), _sb_sel(0), _sb_prev_page(0), _sb_prev_active(false), _sb_return(false),
+       _sig_sel(0), _sig_action(false), _sig_action_id(0), _sig_action_sel(0), _sig_detail_scroll(0),
        sensors_lpp(200) { memset(_ct_cache, 0, sizeof(_ct_cache)); memset(_scan_results, 0, sizeof(_scan_results)); }
 
   bool isUserBusy() const {
@@ -2076,113 +1994,78 @@ public:
            _preset_target_choosing || _preset_edit_mode || _scan_action || _sig_action || _wx_detail || _wx_pick || _radio_edit_mode;
   }
 
-  void enterStatusBar() {
-    if (isInSubState()) return;
-    _sb_prev_page = _page;
-    _sb_prev_active = _page_active;
-    _sb_return = false;  // clear: new SB session starts from current location
-    _sb_active = true;
-    _sb_sel = 0;
+  void resetMsgList() {
+    _msg_sel = 0xFF;   // clamp to newest (bottom) on render
+    _msg_sel_prev = 0xFF;
+    _msg_scroll_px = 0;
+    _msg_vscroll = 0;
+    _msg_filter = 0;
+    _msg_detail = false;
+    _msg_detail_scroll = 0;
+    _msg_reply_menu = false;
+    _path_sel = -1;
+    _msg_compose_menu = false;
+    _msg_target_menu = false;
   }
 
-  void resetSelToFirst() {
-    switch ((HomePage)_page) {
-      case MESSAGES: _msg_sel = 0; break;
-      case SIGNALS: _sig_sel = 0; break;
-      case SETTINGS: _settings_sel = 0; break;
-      case PRESETS: _preset_sel = 0; break;
-      case TRACE: _ct_sel = 0; break;
-      case PACKETS: _pkt_sel = 0; break;
-      case NEARBY: _scan_sel = 0; break;
-#if MESHWX_WEATHER
-      case WEATHER: _wx_sel = 0; break;
-#endif
-      default: break;
+  // Closes an action card whose entry is gone (pruned, evicted, or removed by the app).
+  // Returns true if it closed one.
+  bool dropStaleCard() {
+    if (_page == HomePage::SIGNALS) {
+      bool stale = false;
+      if (_sig_action) {   // the table can shift under the card: follow the repeater, not the row
+        int i = 0;
+        while (i < _task->_signal_count && _task->_signals[i].id != _sig_action_id) i++;
+        if (i < _task->_signal_count) _sig_sel = i;
+        else { _sig_action = false; stale = true; }
+      }
+      if (_sig_sel >= _task->_signal_count) _sig_sel = _task->_signal_count > 0 ? _task->_signal_count - 1 : 0;
+      return stale;
     }
+    ContactInfo ci;
+    if (_page == HomePage::NEARBY && _scan_action) {
+      if (_scan_sel < _scan_count) {
+        ScanResult& sr = _scan_results[_scan_sel];
+        if (sr.in_contacts && getContactByKey(sr.pub_key, ci)) return false;
+        sr.in_contacts = false;
+      } else {
+        _scan_sel = _scan_count > 0 ? _scan_count - 1 : 0;
+      }
+      _scan_action = false;
+      return true;
+    }
+    if (_page == HomePage::TRACE && _ct_action && !getContactByKey(_ct_action_key, ci)) {
+      _ct_action = false;
+      return true;
+    }
+    return false;
   }
 
-  void resetSelToLast() {
-    switch ((HomePage)_page) {
-      case MESSAGES: { int ft = countFilteredMsgs(); _msg_sel = ft > 0 ? ft - 1 : 0; } break;
-      case SIGNALS: _sig_sel = _task->_signal_count > 0 ? _task->_signal_count - 1 : 0; break;
-      case SETTINGS: _settings_sel = countSettings() - 1; break;
-      case PRESETS: _preset_sel = PRESET_MSG_COUNT + 5; break;
-      case TRACE: _ct_sel = _ct_count > 0 ? _ct_count - 1 : 0; break;
-      case PACKETS: _pkt_sel = _task->_pkt_log_count > 0 ? _task->_pkt_log_count - 1 : 0; break;
-      case NEARBY: _scan_sel = _scan_count > 0 ? _scan_count - 1 : 0; break;
-#if MESHWX_WEATHER
-      case WEATHER: { int r = wxRowCount(); _wx_sel = r > 0 ? r - 1 : 0; } break;
-#endif
-      default: break;
-    }
-  }
-
-  int countSettings() const {
-    uint8_t items[32];
-    return buildSettings(items);   // total rows incl. headers; clampSettingsSel snaps to a selectable
-  }
-
-  bool handleStatusBarKey(char c) {
-    if (c == KEY_LEFT) {
-      _sb_sel = _sb_sel > 0 ? _sb_sel - 1 : _sb_count - 1;
-      return true;
-    }
-    if (c == KEY_RIGHT) {
-      _sb_sel = _sb_sel < _sb_count - 1 ? _sb_sel + 1 : 0;
-      return true;
-    }
-    if (c == KEY_DOWN) {
-      _sb_active = false;
-      if (_page_active) resetSelToFirst();
-      return true;
-    }
-    if (c == KEY_UP) {
-      _sb_active = false;
-      if (_page_active) resetSelToLast();
-      return true;
-    }
-    if (c == KEY_CANCEL) {
-      _sb_active = false;
-      return true;
-    }
-    if (c == KEY_ENTER) {
-      activateStatusBarItem();
-      return true;
-    }
-    return true;  // consume all keys while in status bar
-  }
-
-  void activateStatusBarItem() {
-    if (_sb_sel < 0 || _sb_sel >= _sb_count) return;
-    StatusBarItem type = _sb_slots[_sb_sel].type;
-    _sb_active = false;
-
-    switch (type) {
-      case SB_CLOCK:    _page = HomePage::SETTINGS; _page_active = true; _settings_sel = 0; _sb_return = true; break;
-      case SB_GPS:
-        _task->toggleGPS();
-        _sb_active = true;  // stay in status bar so user sees change
-        break;
-      case SB_ENVELOPE: _page = HomePage::MESSAGES; _page_active = true; _msg_sel = 0xFF; _sb_return = true; break;
-      case SB_SPEED:    _page = HomePage::NAV; _page_active = true; _sb_return = true; break;
-      case SB_SIGNAL:   _page = HomePage::SIGNALS; _page_active = true; _sig_sel = 0; _sb_return = true; break;
-      case SB_MUTE:
-        _task->toggleBuzzer();
-        _sb_active = true;  // stay in status bar so user sees change
-        break;
-      case SB_BATTERY:
-        _show_voltage = !_show_voltage;
-        _node_prefs->ui_flags = buildUiFlags();
-        the_mesh.savePrefs();
-        _sb_active = true;  // stay in status bar
-        break;
-    }
-  }
-
-  void poll() override {
-    if (_shutdown_init && !_task->isButtonPressed()) {  // must wait for USR button to be released
-      _task->shutdown();
-    }
+  // Leaves every detail view, menu, edit and pending request, so that the page opened next
+  // starts at its top level. List selections are kept, except in the message list.
+  void resetModes() {
+    resetMsgList();
+    _pkt_detail = false;
+    _pkt_detail_scroll = 0;
+    _ct_action = false;
+    _ct_detail_scroll = 0;
+    _ct_path_pending = _ct_path_found = false;
+    _ct_telem_pending = _ct_telem_done = false;
+    _ct_status_pending = _ct_status_done = false;
+    _ct_ping_pending = _ct_ping_done = false;
+    _ct_gps_pending = _ct_gps_done = _ct_gps_no_fix = false;
+    if (_scan_active && _scan_count == 0) _scan_tag = 0;   // cut short: not "No results"
+    _scan_active = false;   // it only times out while shown, and blocks signal probes until then
+    _scan_action = false;
+    _scan_detail_scroll = 0;
+    _sig_action = false;
+    _sig_detail_scroll = 0;
+    _preset_target_choosing = false;
+    _preset_edit_mode = false;
+    _radio_edit_mode = false;
+    _nav_screen_lock = false;
+    _wx_detail = false;
+    _wx_pick = false;
   }
 
   // Simulate word wrapping to count lines (matches drawStringMaxWidth behavior)
@@ -2215,206 +2098,10 @@ public:
   }
 
   int render(DisplayDriver& display) override {
-    display.setColor(UIColor::title_bkg);
-    display.fillRect(0, 0, display.width(), 12);
     char tmp[80];
-    _needs_fast_refresh = false;
     _wx_blink = !_wx_blink;
-    display.setTextSize(1);
-    display.setColor(UIColor::primary_txt);
-
-    // === TOP BAR (always visible) ===
-    renderStatusBar(display);
-
-    if (_launcher_active) {
-      // === QUICK-JUMP LAUNCHER ===
-      display.setColor(UIColor::title_txt);
-      display.drawTextCentered(display.width() / 2, TOP_BAR_H, "-- Go to --");
-      const int total = HomePage::Count;
-      if (_launcher_sel >= total) _launcher_sel = total - 1;
-      if (_launcher_sel < 0) _launcher_sel = 0;
-      const int visible = 4;
-      int scroll = (_launcher_sel >= visible) ? (_launcher_sel - visible + 1) : 0;
-      if (scroll > total - visible) scroll = (total > visible) ? total - visible : 0;
-      if (scroll < 0) scroll = 0;
-      int y = TOP_BAR_H + 10;
-      for (int i = scroll; i < scroll + visible && i < total; i++, y += 10) {
-        bool selected = (i == _launcher_sel);
-        display.setColor(selected ? UIColor::title_txt : UIColor::secondary_txt);
-        if (selected) { display.setCursor(0, y); display.print(">"); }
-        display.drawTextEllipsized(10, y, display.width() - 10, pageTitle((uint8_t)i));
-      }
-      return 5000;
-    }
-
-    if (!_page_active && _page == HomePage::FIRST) {
-      // === HOME DASHBOARD (shown directly in carousel, no click needed) ===
-      display.setTextSize(1);
-      int cx = display.width() / 2;
-
-      // Row 1: Node name (the only place the name is shown)
-      display.setColor(UIColor::title_txt);
-      display.drawTextCentered(cx, TOP_BAR_H + 0, _node_prefs->node_name);
-
-      // Row 2: Full date and time
-      {
-        uint32_t now = _rtc->getCurrentTime();
-        if (now > 1577836800) { // after 2020-01-01
-          uint32_t t = now + tzSecs();
-          int mins = (t / 60) % 60;
-          int hours = (t / 3600) % 24;
-          uint32_t d = t / 86400;
-          int year = 1970;
-          while (true) {
-            int ydays = (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)) ? 366 : 365;
-            if ((int)d < ydays) break;
-            d -= ydays; year++;
-          }
-          static const int mdays[] = {31,28,31,30,31,30,31,31,30,31,30,31};
-          static const char* mnames[] = {"Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"};
-          bool leap = (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0));
-          int month = 0;
-          for (month = 0; month < 12; month++) {
-            int md = mdays[month] + ((month == 1 && leap) ? 1 : 0);
-            if ((int)d < md) break;
-            d -= md;
-          }
-          int day = (int)d + 1;
-          snprintf(tmp, sizeof(tmp), "%02d-%s-%d %02d:%02d", day, mnames[month], year, hours, mins);
-          display.setColor(UIColor::secondary_txt);
-          display.drawTextCentered(cx, TOP_BAR_H + 10, tmp);
-        } else {
-          display.setColor(UIColor::secondary_txt);
-          display.drawTextCentered(cx, TOP_BAR_H + 10, "No time set");
-        }
-      }
-
-      // Row 3: battery and unread messages
-      {
-        uint16_t mv = _task->getBattMilliVoltsAvg();
-        int pct = lipoBattPercent(mv);   // LiPo curve, not a linear map
-        snprintf(tmp, sizeof(tmp), "%.2fV %d%%  Msg:%d", (float)mv / 1000.0f, pct, _task->getMsgCount());
-        display.setColor(UIColor::primary_txt);
-        display.drawTextCentered(cx, TOP_BAR_H + 20, tmp);
-      }
-
-#if MESHWX_WEATHER
-      // Row 4: the weather here, or an alert covering us (its "!" blinks)
-      {
-        bool alert = wxDashLine(tmp, sizeof(tmp));
-        display.setColor(alert ? UIColor::title_txt : UIColor::primary_txt);
-        display.drawTextCentered(cx, TOP_BAR_H + 30, tmp);
-        if (alert) _needs_fast_refresh = true;
-      }
-#endif
-
-      // Row 5: connection and GPS, short forms
-      {
-        char conn[20];
-        bool pin = false;
-#ifdef ENABLE_WIFI_INTERFACE
-        IPAddress ip = WiFi.localIP();
-        snprintf(conn, sizeof(conn), "%d.%d.%d.%d", ip[0], ip[1], ip[2], ip[3]);
-#else
-        if (_task->hasConnection()) snprintf(conn, sizeof(conn), "BT:ok");
-        else if (!_task->isBluetoothEnabled()) snprintf(conn, sizeof(conn), "BT:off");
-        else if (the_mesh.getBLEPin() != 0) { snprintf(conn, sizeof(conn), "Pin:%lu", (unsigned long)the_mesh.getBLEPin()); pin = true; }
-        else snprintf(conn, sizeof(conn), "BT:wait");
-#endif
-#if ENV_INCLUDE_GPS == 1
-        char gps[12];
-        LocationProvider* nmea = sensors.getLocationProvider();
-        if (!_task->getGPSState()) snprintf(gps, sizeof(gps), "GPS:off");
-        else if (nmea == NULL || !nmea->isValid()) snprintf(gps, sizeof(gps), "GPS:--");
-        else snprintf(gps, sizeof(gps), "GPS:%ldsat", nmea->satellitesCount());
-        snprintf(tmp, sizeof(tmp), "%s  %s", conn, gps);
-#else
-        snprintf(tmp, sizeof(tmp), "%s", conn);
-#endif
-        display.setColor(pin ? UIColor::warning_txt : UIColor::secondary_txt);
-        display.drawTextCentered(cx, TOP_BAR_H + 40, tmp);
-      }
-
-      return _needs_fast_refresh ? 1000 : 5000;
-    }
-
-    if (!_page_active) {
-      // === LEVEL 1: CAROUSEL MODE (all pages except Home) ===
-      const char* page_title = "";
-      char summary_buf[32];
-      const char* page_summary = "";
-
-      switch ((HomePage)_page) {
-        case MESSAGES: page_title = "Messages";
-          snprintf(summary_buf, sizeof(summary_buf), "%d messages", _task->_msg_log_count);
-          page_summary = summary_buf; break;
-#if MESHWX_WEATHER
-        case WEATHER: page_title = "Weather"; wxDashLine(summary_buf, sizeof(summary_buf), false); page_summary = summary_buf; break;
-#endif
-        case PRESETS: page_title = "Quick Msg"; page_summary = "Quick messages"; break;
-        case RECENT: page_title = "Recent"; page_summary = "Recently heard"; break;
-        case TRACE: page_title = "Contacts";
-          snprintf(summary_buf, sizeof(summary_buf), "%d contacts", the_mesh.getNumContacts());
-          page_summary = summary_buf; break;
-        case NEARBY: page_title = "Nearby";
-          if (_scan_count > 0) { snprintf(summary_buf, sizeof(summary_buf), "%d found", _scan_count); page_summary = summary_buf; }
-          else page_summary = "Scan nearby";
-          break;
-        case SIGNALS: page_title = "Signals";
-          if (_task->_signal_count > 0) {
-            snprintf(summary_buf, sizeof(summary_buf), "%d repeaters", _task->_signal_count);
-            page_summary = summary_buf;
-          } else page_summary = "No signals";
-          break;
-        case RADIO: page_title = "Radio";
-          snprintf(summary_buf, sizeof(summary_buf), "%.3f SF%d", _node_prefs->freq, _node_prefs->sf);
-          page_summary = summary_buf; break;
-        case PACKETS: page_title = "Packets";
-          snprintf(summary_buf, sizeof(summary_buf), "%d packets", _task->_pkt_log_count);
-          page_summary = summary_buf; break;
-        case ADVERT: page_title = "Advert"; page_summary = "Send advert"; break;
-#if ENV_INCLUDE_GPS == 1
-        case GPS: page_title = "GPS"; {
-          bool gps_on = _task->getGPSState();
-          LocationProvider* nmea = sensors.getLocationProvider();
-          page_summary = gps_on ? (nmea && nmea->isValid() ? "GPS: fix" : "GPS: no fix") : "GPS: off";
-        } break;
-        case NAV: page_title = "Navigation"; page_summary = "Nav & compass"; break;
-#endif
-#if UI_SENSORS_PAGE == 1
-        case SENSORS: page_title = "Sensors"; page_summary = "Sensor data"; break;
-#endif
-        case SETTINGS: page_title = "Settings"; page_summary = "Device settings"; break;
-        case SHUTDOWN: page_title = "Hibernate"; page_summary = "Power off"; break;
-        default: page_title = "?"; page_summary = ""; break;
-      }
-
-      // Page title (centered, with arrows)
-      display.setColor(UIColor::title_txt);
-      display.setTextSize(2);
-      display.drawTextCentered(display.width() / 2, 24, page_title);
-
-      // Arrow indicators
-      display.setTextSize(1);
-      display.setColor(UIColor::primary_txt);
-      display.setCursor(4, 28);
-      display.print("<");
-      display.setCursor(display.width() - 10, 28);
-      display.print(">");
-
-      // Summary line
-      display.setColor(UIColor::secondary_txt);
-      display.drawTextCentered(display.width() / 2, 46, page_summary);
-
-      // Page number
-      snprintf(tmp, sizeof(tmp), "%d/%d", _page + 1, (int)HomePage::Count);
-      display.setColor(UIColor::secondary_txt);
-      display.drawTextCentered(display.width() / 2, 56, tmp);
-
-      return 5000;
-    }
-
-    // === LEVEL 2: INSIDE PAGE (full screen) ===
+    drawTopBar(display);   // may prune signals
+    dropStaleCard();
 
     if (_page == HomePage::MESSAGES) {
       display.setTextSize(1);
@@ -3222,7 +2909,7 @@ public:
 
         int y = TOP_BAR_H + 10;
         for (int i = scroll_top; i < scroll_top + visible && i < total_items; i++, y += 10) {
-          if (i == _preset_sel && !_sb_active) {
+          if (i == _preset_sel) {
             display.setColor(UIColor::title_txt);
             display.setCursor(0, y);
             display.print(">");
@@ -3603,7 +3290,7 @@ public:
           for (int v = scroll_top; v < scroll_top + visible && v < _ct_count; v++, y += 10) {
             ContactInfo ci;
             if (the_mesh.getSavedContact(_ct_sorted[v], ci)) {
-              if (v == _ct_sel && !_sb_active) {
+              if (v == _ct_sel) {
                 display.setColor(UIColor::title_txt);
                 display.setCursor(0, y);
                 display.print(">");
@@ -3951,7 +3638,7 @@ public:
           int y = TOP_BAR_H + 10;
           for (int v = scroll_top; v < scroll_top + visible && v < _scan_count; v++, y += 10) {
             ScanResult& sr = _scan_results[v];
-            if (v == _scan_sel && !_sb_active) {
+            if (v == _scan_sel) {
               display.setColor(UIColor::title_txt);
               display.setCursor(0, y);
               display.print(">");
@@ -4056,6 +3743,7 @@ public:
         if (_task->_signal_count == 0) {
           display.setColor(UIColor::secondary_txt);
           display.drawTextCentered(display.width() / 2, TOP_BAR_H + 22, "No signals yet");
+          display.drawTextCentered(display.width() / 2, TOP_BAR_H + 34, "ENTER: probe");
         } else {
           // Sort by the shared canonical order (best first) — matches the app + status bar
           for (int i = 1; i < _task->_signal_count; i++) {
@@ -4086,8 +3774,8 @@ public:
             DigitainoUI::SignalEntry& se = _task->_signals[v];
             bool sel = (v == _sig_sel);
 
-            // Selector (hidden when status bar is focused)
-            if (sel && !_sb_active) {
+            // Selector
+            if (sel) {
               display.setColor(UIColor::title_txt);
               display.setCursor(0, y);
               display.print(">");
@@ -4112,12 +3800,7 @@ public:
             display.fillRect(bx + 1, bars_y + 1, 1, 1);
             bx += 4;
             if (se.has_rx) {
-              int rx_bars = 0;
-              float rx_snr = (float)se.rx_snr_x4 / 4.0f;
-              if (rx_snr > 10) rx_bars = 4;
-              else if (rx_snr > 5) rx_bars = 3;
-              else if (rx_snr > 0) rx_bars = 2;
-              else if (rx_snr > -10) rx_bars = 1;
+              int rx_bars = snrToBars(se.rx_snr_x4);
               for (int b = 0; b < 4; b++) {
                 int bh = 2 + b * 2;
                 int bx2 = bx + b * 3;
@@ -4144,12 +3827,7 @@ public:
             display.fillRect(bx, bars_y + 1, 3, 1);
             bx += 4;
             if (se.has_tx) {
-              int tx_bars = 0;
-              float tx_snr = (float)se.tx_snr_x4 / 4.0f;
-              if (tx_snr > 10) tx_bars = 4;
-              else if (tx_snr > 5) tx_bars = 3;
-              else if (tx_snr > 0) tx_bars = 2;
-              else if (tx_snr > -10) tx_bars = 1;
+              int tx_bars = snrToBars(se.tx_snr_x4);
               for (int b = 0; b < 4; b++) {
                 int bh = 2 + b * 2;
                 int bx2 = bx + b * 3;
@@ -4373,17 +4051,13 @@ public:
             if (age_s < 60) { snprintf(age_buf, sizeof(age_buf), "%lus", age_s); _needs_fast_refresh = true; }
             else if (age_s < 3600) snprintf(age_buf, sizeof(age_buf), "%lum", age_s / 60);
             else snprintf(age_buf, sizeof(age_buf), "%luh", age_s / 3600);
-            char marker = (item == _pkt_sel && !_sb_active) ? '>' : ' ';
+            char marker = (item == _pkt_sel) ? '>' : ' ';
             snprintf(tmp, sizeof(tmp), "%c%s %02X %d/%.1f %s", marker, type_str, pkt.first_hop, pkt.rssi, snr_f, age_buf);
             display.setColor(item == _pkt_sel ? UIColor::title_txt : UIColor::secondary_txt);
             display.drawTextEllipsized(0, y, display.width(), tmp);
           }
         }
       }
-    } else if (_page == HomePage::ADVERT) {
-      display.setColor(UIColor::primary_txt);
-      display.drawXbm((display.width() - 32) / 2, TOP_BAR_H + 4, advert_icon, 32, 32);
-      display.drawTextCentered(display.width() / 2, TOP_BAR_H + 40, "advert: " PRESS_LABEL);
 #if ENV_INCLUDE_GPS == 1
     } else if (_page == HomePage::GPS) {
       LocationProvider* nmea = sensors.getLocationProvider();
@@ -4794,22 +4468,13 @@ public:
           display.fillRect(2, y + 8, (int)strlen(h) * 6, 1);  // underline section header
           continue;
         }
-        bool selected = (i == _settings_sel) && !_sb_active;
+        bool selected = (i == _settings_sel);
         display.setColor(selected ? UIColor::title_txt : UIColor::secondary_txt);
         if (selected) { display.setCursor(0, y); display.print(">"); }
         formatSettingRow(id, tmp, sizeof(tmp));
         display.drawTextEllipsized(8, y, display.width() - 8, tmp);
       }
       if (_radio_edit_mode) _needs_fast_refresh = true;  // animate TX-power blink
-    } else if (_page == HomePage::SHUTDOWN) {
-      display.setColor(UIColor::corp_blue);
-      display.setTextSize(1);
-      if (_shutdown_init) {
-        display.drawTextCentered(display.width() / 2, TOP_BAR_H + 14, "hibernating...");
-      } else {
-        display.drawXbm((display.width() - 32) / 2, TOP_BAR_H + 4, power_icon, 32, 32);
-        display.drawTextCentered(display.width() / 2, TOP_BAR_H + 40, "hibernate:" PRESS_LABEL);
-      }
     }
     // Faster refresh when scrolling message text
     if (_page == HomePage::MESSAGES && _msg_scroll_px > 0) {
@@ -4822,61 +4487,13 @@ public:
   }
 
   bool handleInput(char c) override {
-    if (_launcher_active) return handleLauncherKey(c);
-    if (_sb_active) return handleStatusBarKey(c);
+    bool handled = handlePageKey(c);
+    if (!_page_active) _task->closePage();   // the page's top level was left with Back
+    return handled;
+  }
 
-    if (!_page_active) {
-      // === LEVEL 1: CAROUSEL NAVIGATION ===
-      if (c == KEY_LEFT || c == KEY_PREV) {
-        _page = (_page + HomePage::Count - 1) % HomePage::Count;
-        return true;
-      }
-      if (c == KEY_NEXT || c == KEY_RIGHT) {
-        _page = (_page + 1) % HomePage::Count;
-        return true;
-      }
-      if (c == KEY_UP) {
-        enterStatusBar();
-        return true;
-      }
-      if (c == KEY_DOWN) {
-        // Open the quick-jump launcher (works from any carousel page)
-        _launcher_active = true;
-        _launcher_sel = _page;
-        return true;
-      }
-      if (c == KEY_ENTER) {
-        if (_page == HomePage::FIRST) {  // Home center button → quick-jump launcher
-          _launcher_active = true;
-          _launcher_sel = _page;
-          return true;
-        }
-        _page_active = true;
-        // Reset page state on entry from carousel
-        if (_page == HomePage::MESSAGES) {
-          _msg_sel = 0xFF;  // clamp to newest on render
-          _msg_sel_prev = 0xFF;
-          _msg_scroll_px = 0;
-          _msg_vscroll = 0;
-          _msg_compose_menu = false;
-          _msg_target_menu = false;
-          _msg_detail = false;
-        }
-        return true;
-      }
-      return false;
-    }
-
-    // === LEVEL 2: INSIDE PAGE ===
-
-    // Return from status-bar-launched page: restore previous location
-    if (_sb_return && c == KEY_CANCEL && !isInSubState()) {
-      _page = _sb_prev_page;
-      _page_active = _sb_prev_active;
-      _sb_return = false;
-      return true;
-    }
-
+  bool handlePageKey(char c) {
+    if (dropStaleCard()) return true;   // the key was meant for the card
 #if MESHWX_WEATHER
     if (_page == HomePage::WEATHER) return handleWeatherKey(c);
 #endif
@@ -5041,6 +4658,7 @@ public:
               }
             }
 #endif
+            if (_ct_action_sel >= act_count) return true;   // the list got shorter since it was drawn
             const char* chosen = actions[_ct_action_sel];
             if (strcmp(chosen, "Ping") == 0) {
               uint32_t est_timeout;
@@ -5171,12 +4789,10 @@ public:
       if (_ct_count > 0) {
         if (c == KEY_UP) {
           if (_ct_sel > 0) _ct_sel--;
-          else enterStatusBar();
           return true;
         }
         if (c == KEY_DOWN) {
           if (_ct_sel < _ct_count - 1) _ct_sel++;
-          else enterStatusBar();
           return true;
         }
         if (c == KEY_ENTER) {
@@ -5189,10 +4805,6 @@ public:
           }
           return true;
         }
-      }
-      if ((c == KEY_UP || c == KEY_DOWN) && _ct_count == 0) {
-        enterStatusBar();
-        return true;
       }
       return false;
     }
@@ -5253,6 +4865,7 @@ public:
               }
             }
 #endif
+            if (_scan_action_sel >= act_count) return true;   // the list got shorter since it was drawn
             const char* chosen = actions[_scan_action_sel];
             if (strcmp(chosen, "Ping") == 0) {
               uint32_t est_timeout;
@@ -5447,16 +5060,10 @@ public:
       }
       if (c == KEY_UP && _scan_count > 0) {
         if (_scan_sel > 0) _scan_sel--;
-        else enterStatusBar();
         return true;
       }
       if (c == KEY_DOWN && _scan_count > 0) {
         if (_scan_sel < _scan_count - 1) _scan_sel++;
-        else enterStatusBar();
-        return true;
-      }
-      if ((c == KEY_UP || c == KEY_DOWN) && _scan_count == 0) {
-        enterStatusBar();
         return true;
       }
       return false;
@@ -5497,11 +5104,13 @@ public:
             _sig_action = false;
           } else if (_sig_action_sel == 1) {
             // Delete
-            for (uint8_t i = _sig_sel; i + 1 < _task->_signal_count; i++) {
-              _task->_signals[i] = _task->_signals[i + 1];
+            if (_sig_sel < _task->_signal_count) {
+              for (uint8_t i = _sig_sel; i + 1 < _task->_signal_count; i++) {
+                _task->_signals[i] = _task->_signals[i + 1];
+              }
+              _task->_signal_count--;
+              if (_task->_signal_cycle > 0) _task->_signal_cycle--;
             }
-            _task->_signal_count--;
-            if (_task->_signal_cycle > 0) _task->_signal_cycle--;
             if (_sig_sel > 0 && _sig_sel >= _task->_signal_count) _sig_sel = _task->_signal_count - 1;
             _sig_action = false;
           } else if (_sig_action_sel == 2) {
@@ -5527,24 +5136,23 @@ public:
         _page_active = false;
         return true;
       }
+      if (c == KEY_ENTER && _task->_signal_count == 0) {
+        _task->startSignalProbe(true);
+        return true;
+      }
       if (c == KEY_ENTER && _task->_signal_count > 0) {
         _sig_action = true;
+        _sig_action_id = _task->_signals[_sig_sel].id;
         _sig_action_sel = 0;
         _sig_detail_scroll = 0;
         return true;
       }
       if (c == KEY_UP && _task->_signal_count > 0) {
         if (_sig_sel > 0) _sig_sel--;
-        else enterStatusBar();
         return true;
       }
       if (c == KEY_DOWN && _task->_signal_count > 0) {
         if (_sig_sel < _task->_signal_count - 1) _sig_sel++;
-        else enterStatusBar();
-        return true;
-      }
-      if ((c == KEY_UP || c == KEY_DOWN) && _task->_signal_count == 0) {
-        enterStatusBar();
         return true;
       }
       return false;
@@ -5932,12 +5540,9 @@ public:
         }
         return true;
       }
-      // CANCEL: back to carousel from message list
+      // CANCEL: leave the message list
       if (c == KEY_CANCEL) {
         _page_active = false;
-        _msg_filter = 0;  // reset filter on exit
-        _msg_compose_menu = false;
-        _msg_target_menu = false;
         return true;
       }
       // LEFT/RIGHT: cycle message filter
@@ -5969,7 +5574,6 @@ public:
           if (_msg_sel >= filtered_total) _msg_sel = filtered_total - 1;
           if (c == KEY_UP) {
             if (_msg_sel > 0) _msg_sel--;
-            else enterStatusBar();
             return true;
           }
           if (c == KEY_DOWN) {
@@ -5991,9 +5595,6 @@ public:
             _path_sel = -1;
             return true;
           }
-        } else if (c == KEY_UP) {
-          enterStatusBar();
-          return true;
         } else if (c == KEY_DOWN) {
           // Allow compose from empty message list
           if (_msg_filter > 0) {
@@ -6077,12 +5678,10 @@ public:
       int total_items = PRESET_MSG_COUNT + 6;
       if (c == KEY_UP) {
         if (_preset_sel > 0) _preset_sel--;
-        else enterStatusBar();
         return true;
       }
       if (c == KEY_DOWN) {
         if (_preset_sel < total_items - 1) _preset_sel++;
-        else enterStatusBar();
         return true;
       }
       if (c == KEY_ENTER) {
@@ -6159,19 +5758,6 @@ public:
         return true;
       }
     }
-    if (c == KEY_ENTER && _page == HomePage::ADVERT) {
-      _task->notify(UIEventType::ack);
-      mesh::Packet* pkt = (_node_prefs->advert_loc_policy == ADVERT_LOC_NONE)
-          ? the_mesh.createSelfAdvert(_node_prefs->node_name)
-          : the_mesh.createSelfAdvert(_node_prefs->node_name, sensors.node_lat, sensors.node_lon);
-      if (pkt) {
-        the_mesh.sendZeroHop(pkt);
-        _task->showAlert("Advert sent!", 1000);
-      } else {
-        _task->showAlert("Advert failed..", 1000);
-      }
-      return true;
-    }
 #if ENV_INCLUDE_GPS == 1
     if (c == KEY_ENTER && _page == HomePage::GPS) {
       if (_node_prefs->ui_gps_action == 1) _task->triggerGPS(); else _task->toggleGPS();
@@ -6221,12 +5807,10 @@ public:
         }
         if (c == KEY_UP) {
           if (_pkt_sel > 0) _pkt_sel--;
-          else enterStatusBar();
           return true;
         }
         if (c == KEY_DOWN) {
           if (_pkt_sel < total - 1) _pkt_sel++;
-          else enterStatusBar();
           return true;
         }
       }
@@ -6238,10 +5822,6 @@ public:
       return true;
     }
 #endif
-    if (c == KEY_ENTER && _page == HomePage::SHUTDOWN) {
-      _shutdown_init = true;  // need to wait for button to be released
-      return true;
-    }
     if (_page == HomePage::RADIO) {
       // SX1262 TX power range: -9 to +22 dBm
       const int8_t TX_PWR_MIN = -9;
@@ -6306,13 +5886,13 @@ public:
       if (c == KEY_UP) {
         int s = _settings_sel - 1;
         while (s >= 0 && !settingSelectable(items[s])) s--;
-        if (s >= 0) _settings_sel = s; else enterStatusBar();
+        if (s >= 0) _settings_sel = s;
         return true;
       }
       if (c == KEY_DOWN) {
         int s = _settings_sel + 1;
         while (s < n && !settingSelectable(items[s])) s++;
-        if (s < n) _settings_sel = s; else enterStatusBar();
+        if (s < n) _settings_sel = s;
         return true;
       }
 
@@ -6397,10 +5977,9 @@ public:
       }
       return true;  // consume remaining keys in settings
     }
-    // Generic CANCEL: go back to carousel from any page top level
+    // Generic CANCEL: close any other page
     if (c == KEY_CANCEL) {
       _page_active = false;
-      _nav_screen_lock = false;
       return true;
     }
     return false;
@@ -6448,6 +6027,8 @@ public:
     strncpy(_channel_name, name, sizeof(_channel_name) - 1);
     _channel_name[sizeof(_channel_name) - 1] = '\0';
   }
+
+  bool hasText() const { return _compose_len > 0; }
 
   // Pre-fill compose buffer with text (e.g., "@username ")
   void prefill(const char* text) {
@@ -6577,7 +6158,7 @@ public:
             _task->showAlert("Preset saved!", 800);
           }
           reset();
-          _task->gotoHomeScreen();
+          _task->backToPage();
           return true;
         }
         _task->_preset_add_mode = false;  // SND with no text also leaves add mode
@@ -6646,7 +6227,7 @@ public:
         // ESC: exit compose immediately
         _task->_preset_add_mode = false;
         reset();
-        _task->gotoHomeScreen();
+        _task->backToPage();
         return true;
       }
       // Append character (apply case for letters)
@@ -6668,7 +6249,7 @@ public:
       } else {
         _task->_preset_add_mode = false;
         reset();
-        _task->gotoHomeScreen();
+        _task->backToPage();
       }
       return true;
     }
@@ -6749,7 +6330,7 @@ public:
     if (_num_filtered == 0) {
       if (c == KEY_CANCEL || c == KEY_ENTER) {
         _task->_preset_pending = false;
-        _task->gotoHomeScreen();
+        _task->backToPage();
         return true;
       }
       return false;
@@ -6778,7 +6359,7 @@ public:
     }
     if (c == KEY_CANCEL) {
       _task->_preset_pending = false;
-      _task->gotoHomeScreen();
+      _task->backToPage();
       return true;
     }
     return false;
@@ -6846,7 +6427,7 @@ public:
     if (_num_channels == 0) {
       if (c == KEY_CANCEL || c == KEY_ENTER) {
         _task->_preset_pending = false;
-        _task->gotoHomeScreen();
+        _task->backToPage();
         return true;
       }
       return false;
@@ -6873,10 +6454,281 @@ public:
     }
     if (c == KEY_CANCEL) {
       _task->_preset_pending = false;
-      _task->gotoHomeScreen();
+      _task->backToPage();
       return true;
     }
     return false;
+  }
+};
+
+// The home page: fills a DashModel from the firmware's state, Dashboard.cpp draws it.
+class DashboardScreen : public UIScreen {
+  UITask* _task;
+  HomeScreen* _home;
+  DashPanel _focus;
+
+  static bool sameConversation(const UITask::MessageLogEntry& a, const UITask::MessageLogEntry& b) {
+    if (a.channel_idx >= 0 || b.channel_idx >= 0) return a.channel_idx == b.channel_idx;
+    return strcmp(a.contact_name, b.contact_name) == 0;
+  }
+
+  // The conversations (channels and contacts) that received something last
+  void fillMessages(DashModel& m, DisplayDriver& display, uint32_t now) {
+    m.unread = _task->getMsgCount();
+    const UITask::MessageLogEntry* shown[DASH_MAX_MESSAGES];
+    for (int i = 0; i < _task->_msg_log_count && m.message_count < DASH_MAX_MESSAGES; i++) {
+      const UITask::MessageLogEntry& e = _task->_msg_log[(_task->_msg_log_next - 1 - i + MSG_LOG_SIZE) % MSG_LOG_SIZE];
+      if (e.is_sent) continue;
+      bool seen = false;
+      for (int k = 0; k < m.message_count; k++) seen |= sameConversation(*shown[k], e);
+      if (seen) continue;
+
+      shown[m.message_count] = &e;
+      DashMessage& dm = m.messages[m.message_count++];
+      display.translateUTF8ToBlocks(dm.name, e.origin, sizeof(dm.name));
+      if (!m.time_valid || !HomeScreen::clockIsSet(e.timestamp)) dm.age_s = DASH_AGE_UNKNOWN;
+      else dm.age_s = now > e.timestamp ? now - e.timestamp : 0;
+    }
+  }
+
+  void fillSignals(DashModel& m) {
+    unsigned long prune_ms = _home->signalPruneMs();
+    _task->pruneStaleSignals(prune_ms);
+
+    if (_task->_signal_count == 0) {
+      // Something was heard, but no repeater is tracked (yet)
+      if (_task->_last_rx_time > 0 && millis() - _task->_last_rx_time < prune_ms) {
+        DashRepeater& r = m.repeaters[m.repeater_count++];
+        r.id = _task->_last_rx_id;
+        r.rx_bars = HomeScreen::snrToBars(_task->_last_rx_snr_x4);
+        r.tx_state = DASH_TX_PENDING;
+        r.age_s = (millis() - _task->_last_rx_time) / 1000;
+      }
+      return;
+    }
+
+    uint8_t order[SIGNAL_MAX];   // best first
+    for (int i = 0; i < _task->_signal_count; i++) {
+      int j = i;
+      for (; j > 0 && _task->signalRanksAbove(_task->_signals[i], _task->_signals[order[j - 1]]); j--) order[j] = order[j - 1];
+      order[j] = i;
+    }
+    for (int i = 0; i < _task->_signal_count && i < DASH_MAX_REPEATERS; i++) {
+      const DigitainoUI::SignalEntry& e = _task->_signals[order[i]];
+      DashRepeater& r = m.repeaters[m.repeater_count++];
+      r.id = e.id;
+      r.rx_bars = e.has_rx ? HomeScreen::snrToBars(e.rx_snr_x4) : -1;
+      r.tx_state = e.has_tx ? DASH_TX_KNOWN : e.tx_failed ? DASH_TX_FAILED : DASH_TX_PENDING;
+      if (e.has_tx) r.tx_bars = HomeScreen::snrToBars(e.tx_snr_x4);
+      r.age_s = (millis() - e.last_heard) / 1000;
+    }
+  }
+
+  void fillPosition(DashModel& m) {
+    strcpy(m.speed_unit, "mph");
+#if ENV_INCLUDE_GPS == 1
+    LocationProvider* nmea = sensors.getLocationProvider();
+    if (!_task->getGPSState()) {
+      m.gps = DASH_GPS_OFF;
+    } else if (nmea == NULL || !nmea->isValid()) {
+      m.gps = DASH_GPS_NO_FIX;
+    } else {
+      m.gps = DASH_GPS_FIX;
+      m.satellites = constrain(nmea->satellitesCount(), 0L, 99L);
+      float speed_mph = HomeScreen::speedMph(nmea);
+      m.moving = HomeScreen::isMoving(speed_mph);
+      if (m.moving) {
+        m.speed = (uint16_t)(speed_mph + 0.5f);
+        strcpy(m.heading, HomeScreen::headingText(nmea));
+      }
+    }
+#endif
+    if (_task->hasConnection()) m.bluetooth = DASH_BT_CONNECTED;
+    else if (!_task->isBluetoothEnabled()) m.bluetooth = DASH_BT_OFF;
+    else m.bluetooth = DASH_BT_WAITING;
+    m.bt_pin = the_mesh.getBLEPin();
+  }
+
+public:
+  DashboardScreen(UITask* task, HomeScreen* home) : _task(task), _home(home), _focus(DASH_MESSAGES) { }
+
+  int render(DisplayDriver& display) override {
+    DashModel m;
+    memset(&m, 0, sizeof(m));
+    m.now_ms = millis();
+
+    uint32_t now = _home->_rtc->getCurrentTime();
+    m.time_valid = HomeScreen::clockIsSet(now);
+    uint32_t local = now + _home->tzSecs();
+    m.hour = (local / 3600) % 24;
+    m.minute = (local / 60) % 60;
+    m.batt_percent = lipoBattPercent(_task->getBattMilliVoltsAvg());
+    m.muted = _home->_node_prefs->buzzer_quiet;
+
+    fillMessages(m, display, now);
+    fillSignals(m);
+    fillPosition(m);
+#if MESHWX_WEATHER
+    _home->wxFillDash(m);
+#else
+    display.translateUTF8ToBlocks(m.node_name, _home->_node_prefs->node_name, sizeof(m.node_name));
+    _home->formatDate(m.date, sizeof(m.date));
+#endif
+
+    renderDashboard(display, m, _focus);
+    return dashRefreshMs(m);
+  }
+
+  bool handleInput(char c) override {
+    if (c == KEY_CANCEL) {
+      _task->gotoMenu(false);
+    } else if (c == KEY_ENTER) {
+      uint8_t page = HomeScreen::SETTINGS;
+      if (_focus == DASH_MESSAGES) page = HomeScreen::MESSAGES;
+      else if (_focus == DASH_SIGNALS) page = HomeScreen::SIGNALS;
+#if ENV_INCLUDE_GPS == 1
+      else if (_focus == DASH_POSITION) page = HomeScreen::GPS;
+#endif
+#if MESHWX_WEATHER
+      else if (_focus == DASH_WEATHER) page = HomeScreen::WEATHER;
+#endif
+      _task->openPage(page, this);
+    } else {
+      _focus = dashMoveFocus(_focus, c);
+    }
+    return true;
+  }
+};
+
+// The main menu, and the quick-actions menu that opens over any screen. MenuTree.cpp holds
+// their contents, this performs the actions.
+class MenuScreen : public UIScreen {
+  UITask* _task;
+  HomeScreen* _home;
+  MenuState _main;           // kept while a page opened from it is shown
+  MenuState _quick;
+  bool _in_quick;
+  UIScreen* _quick_from;     // where the quick actions return to, NULL: the main menu
+  uikit::ConfirmState _confirm;
+  bool _confirming;
+  bool _shutdown;
+
+  // `date` must stay valid as long as the context is used
+  MenuContext context(char* date, size_t len) const {
+    MenuContext ctx = {};
+    ctx.unread = _task->getMsgCount();
+    ctx.muted = _home->_node_prefs->buzzer_quiet;
+    ctx.gps_on = _task->getGPSState();
+#if MESHWX_WEATHER
+    ctx.weather_available = true;
+#endif
+    if (!_in_quick) {
+      _home->formatDate(date, len);
+      if (date[0]) ctx.root_right = date;
+    }
+    return ctx;
+  }
+
+  void closeQuick() {
+    _in_quick = false;
+    _task->guardEnter();
+    if (_quick_from) _task->setCurrScreen(_quick_from);
+  }
+
+  void perform(MenuAction action) {
+    switch (action) {
+      case ACT_MESSAGES:  _task->openPage(HomeScreen::MESSAGES, this); return;
+      case ACT_QUICK_MSG: _task->openPage(HomeScreen::PRESETS, this); return;
+      case ACT_CONTACTS:  _task->openPage(HomeScreen::TRACE, this); return;
+      case ACT_SIGNALS:   _task->openPage(HomeScreen::SIGNALS, this); return;
+      case ACT_NEARBY:    _task->openPage(HomeScreen::NEARBY, this); return;
+      case ACT_RECENT:    _task->openPage(HomeScreen::RECENT, this); return;
+#if MESHWX_WEATHER
+      case ACT_WEATHER:   _task->openPage(HomeScreen::WEATHER, this); return;
+#endif
+#if ENV_INCLUDE_GPS == 1
+      case ACT_GPS:       _task->openPage(HomeScreen::GPS, this); return;
+      case ACT_NAV:       _task->openPage(HomeScreen::NAV, this); return;
+#endif
+      case ACT_RADIO:     _task->openPage(HomeScreen::RADIO, this); return;
+      case ACT_PACKETS:   _task->openPage(HomeScreen::PACKETS, this); return;
+      case ACT_SETTINGS:  _task->openPage(HomeScreen::SETTINGS, this); return;
+      case ACT_POWER_OFF:
+        _confirm.yes_selected = false;
+        _confirming = true;
+        _task->guardEnter();
+        return;
+      case ACT_ADVERT:      _task->sendAdvert(); break;
+      case ACT_TOGGLE_MUTE: _task->toggleBuzzer(); break;
+      case ACT_TOGGLE_GPS:  _task->toggleGPS(); break;
+      case ACT_PROBE:       _task->startSignalProbe(true); break;
+      default: break;
+    }
+    if (_in_quick) closeQuick();
+  }
+
+public:
+  MenuScreen(UITask* task, HomeScreen* home)
+     : _task(task), _home(home), _in_quick(false), _quick_from(NULL), _confirming(false), _shutdown(false) {
+    _confirm.question = "Power off?";
+    _confirm.yes_selected = false;
+    char date[12];
+    menuInit(_main, MENU_MAIN, context(date, sizeof(date)));
+  }
+
+  // At its first row, or where it was left when coming back from a page
+  void showMain(bool keep_position) {
+    _in_quick = false;
+    _confirming = false;
+    _shutdown = false;
+    if (!keep_position) {
+      char date[12];
+      menuInit(_main, MENU_MAIN, context(date, sizeof(date)));
+    }
+  }
+
+  void showQuick(UIScreen* from) {
+    _in_quick = true;
+    _confirming = false;
+    _shutdown = false;
+    _quick_from = from == this ? NULL : from;
+    char date[12];
+    menuInit(_quick, MENU_QUICK_ACTIONS, context(date, sizeof(date)));
+  }
+
+  bool isMainMenu() const { return !_in_quick && !_confirming; }
+  // The screen the user is on, looking through the quick actions
+  UIScreen* underlying() { return _in_quick && _quick_from ? _quick_from : this; }
+
+  int render(DisplayDriver& display) override {
+    char date[12];
+    bool animated = _home->drawTopBar(display);
+    renderMenu(display, _in_quick ? _quick : _main, context(date, sizeof(date)));
+    if (_confirming) uikit::drawConfirm(display, _confirm);
+    return animated ? 1000 : 5000;
+  }
+
+  bool handleInput(char c) override {
+    if (_confirming) {
+      uikit::ConfirmResult r = uikit::confirmKey(_confirm, c);
+      if (r != uikit::CONFIRM_NONE) _confirming = false;
+      if (r == uikit::CONFIRM_YES) _shutdown = true;
+      return true;
+    }
+    char date[12];
+    MenuResult r = menuKey(_in_quick ? _quick : _main, c, context(date, sizeof(date)));
+    if (r.kind == MenuResult::ACTION) perform(r.action);
+    else if (r.kind == MenuResult::EXIT) {
+      if (_in_quick) closeQuick();
+      else _task->gotoDashboard();
+    }
+    return true;
+  }
+
+  void poll() override {
+    if (_shutdown && !_task->isButtonPressed()) {  // let go of the button before powering off
+      _task->shutdown();
+    }
   }
 };
 
@@ -6952,6 +6804,9 @@ void UITask::begin(DisplayDriver* display, SensorManager* sensors, NodePrefs* no
   compose = new ComposeScreen(this);
   contact_select = new ContactSelectScreen(this);
   channel_select = new ChannelSelectScreen(this);
+  dashboard = new DashboardScreen(this, (HomeScreen*)home);
+  menu = new MenuScreen(this, (HomeScreen*)home);
+  _page_return = dashboard;
   setCurrScreen(splash);
 }
 
@@ -7049,8 +6904,7 @@ void UITask::newMsg(uint8_t path_len, const char* from_name, const char* text, i
   // For channel msgs (channel_idx>=0), from_name is the channel name
   const char* dm_contact = (channel_idx < 0) ? from_name : NULL;
   addToMsgLog(from_name, text, false, path_len, channel_idx, dm_contact, path);
-  // Don't switch screens — just update unread count (shown in envelope icon)
-  // User navigates to Messages themselves via status bar shortcut or carousel
+  // Don't switch screens — just update the unread count (dashboard, status bar and menu)
 
   if (_display != NULL) {
     if (!_display->isOn() && !hasConnection()) {
@@ -7085,53 +6939,72 @@ void UITask::userLedHandler() {
 }
 
 void UITask::setCurrScreen(UIScreen* c) {
+  if (c != curr) guardEnter();
   curr = c;
   _next_refresh = 100;
 }
 
+// Home. Whatever was open is closed, so that it starts fresh the next time.
+void UITask::gotoDashboard() {
+  leavePage();
+  setCurrScreen(dashboard);
+}
+
+void UITask::gotoMenu(bool keep_position) {
+  leavePage();
+  ((MenuScreen*)menu)->showMain(keep_position);
+  setCurrScreen(menu);
+}
+
+void UITask::leavePage() {
+  ((HomeScreen*)home)->resetModes();
+  _preset_pending = false;
+  _preset_add_mode = false;
+}
+
+// Opens a page at its top level. Back from there returns to `from`: the dashboard or the menu.
+void UITask::openPage(uint8_t page, UIScreen* from) {
+  leavePage();
+  HomeScreen* hs = (HomeScreen*)home;
+  hs->_page = page;
+  hs->_page_active = true;
+  _page_return = from;
+  guardEnter();   // also when another page was already shown
+  setCurrScreen(home);
+}
+
+void UITask::closePage() {
+  if (_page_return == menu) gotoMenu(true);
+  else gotoDashboard();
+}
+
+void UITask::openQuickActions() {
+  MenuScreen* m = (MenuScreen*)menu;
+  if (curr == menu && !m->isMainMenu()) return;   // already open, or a question needs an answer
+  m->showQuick(curr);
+  guardEnter();   // also when opened over the main menu
+  setCurrScreen(menu);
+}
+
 #if MESHWX_WEATHER
 void UITask::gotoWeatherAlerts() {
-  if (curr != home) return;   // composing or picking something: leave it be
   HomeScreen* hs = (HomeScreen*)home;
-  if (hs->isInSubState()) return;
-  hs->_launcher_active = false;
-  hs->_sb_active = false;
-  hs->_page = HomeScreen::WEATHER;
-  hs->_page_active = true;
+  UIScreen* on = curr == menu ? ((MenuScreen*)menu)->underlying() : curr;
+  if (on != dashboard && on != menu && on != home) return;   // composing or picking something: leave it be
+  if (on == home && hs->isInSubState()) return;
+  openPage(HomeScreen::WEATHER, dashboard);
   hs->_wx_view = HomeScreen::WXV_ALERTS;
   hs->_wx_sel = 0;
-  hs->_wx_detail = false;
-  setCurrScreen(home);
 }
 #endif
-
-void UITask::gotoMessagesScreen() {
-  HomeScreen* hs = (HomeScreen*)home;
-  hs->_page = HomeScreen::MESSAGES;
-  hs->_page_active = true;
-  hs->_msg_sel = 0xFF;  // clamp to newest (bottom) on render
-  hs->_msg_sel_prev = 0xFF;
-  hs->_msg_scroll_px = 0;
-  hs->_msg_vscroll = 0;
-  hs->_msg_filter = 0;
-  hs->_msg_compose_menu = false;
-  hs->_msg_target_menu = false;
-  setCurrScreen(home);
-}
 
 void UITask::gotoMessagesScreenFiltered(int channel_idx, const char* dm_name) {
   HomeScreen* hs = (HomeScreen*)home;
   hs->_page = HomeScreen::MESSAGES;
   hs->_page_active = true;
-  hs->_msg_sel = 0xFF;
-  hs->_msg_sel_prev = 0xFF;
-  hs->_msg_scroll_px = 0;
-  hs->_msg_vscroll = 0;
-  hs->_msg_compose_menu = false;
-  hs->_msg_target_menu = false;
+  hs->resetMsgList();   // also selects the "All" tab
   // Rebuild filters and find the matching tab
   hs->rebuildMsgFilters();
-  hs->_msg_filter = 0;  // default to "All"
   for (int i = 1; i < hs->_msg_filter_count; i++) {
     int fval = hs->_msg_filter_channels[i];
     if (channel_idx >= 0 && fval == channel_idx) {
@@ -7201,13 +7074,26 @@ void UITask::sendGPSDM(const ContactInfo& contact) {
 #else
   showAlert("GPS not enabled", 800);
 #endif
-  gotoHomeScreen();
+  backToPage();
+}
+
+void UITask::sendAdvert() {
+  notify(UIEventType::ack);
+  mesh::Packet* pkt = (_node_prefs->advert_loc_policy == ADVERT_LOC_NONE)
+      ? the_mesh.createSelfAdvert(_node_prefs->node_name)
+      : the_mesh.createSelfAdvert(_node_prefs->node_name, _sensors->node_lat, _sensors->node_lon);
+  if (pkt) {
+    the_mesh.sendZeroHop(pkt);
+    showAlert("Advert sent!", 1000);
+  } else {
+    showAlert("Advert failed..", 1000);
+  }
 }
 
 void UITask::sendPresetToChannel(int channel_idx) {
   if (!_preset_pending || _pending_preset[0] == '\0') {
     _preset_pending = false;
-    gotoHomeScreen();
+    backToPage();
     return;
   }
   ChannelDetails ch;
@@ -7229,7 +7115,7 @@ void UITask::sendPresetToChannel(int channel_idx) {
 void UITask::sendPresetDM(const ContactInfo& contact) {
   if (!_preset_pending || _pending_preset[0] == '\0') {
     _preset_pending = false;
-    gotoHomeScreen();
+    backToPage();
     return;
   }
   uint32_t ts = the_mesh.getRTCClock()->getCurrentTimeUnique();
@@ -7809,7 +7695,11 @@ void UITask::loop() {
   if (ev == BUTTON_EVENT_CLICK) {
     c = checkDisplayOn(KEY_ENTER);
   } else if (ev == BUTTON_EVENT_LONG_PRESS) {
-    c = handleLongPress(KEY_ENTER);  // REVISIT: could be mapped to different key code
+    c = handleLongPress(KEY_ENTER);
+    if (c != 0 && curr != compose) {
+      openQuickActions();
+      c = 0;
+    }
   }
   ev = joystick_left.check();
   if (ev == BUTTON_EVENT_CLICK) {
@@ -7838,19 +7728,12 @@ void UITask::loop() {
   ev = back_btn.check();
   if (ev == BUTTON_EVENT_CLICK) {
     c = checkDisplayOn(KEY_CANCEL);
-  } else if (curr == compose && (ev == BUTTON_EVENT_DOUBLE_CLICK || ev == BUTTON_EVENT_TRIPLE_CLICK)) {
-    // Back is backspace here: fast presses count one by one (the last is handled below)
-    c = checkDisplayOn(KEY_CANCEL);
-    for (int n = (ev == BUTTON_EVENT_TRIPLE_CLICK) ? 2 : 1; c != 0 && n > 0; n--) {
-      curr->handleInput(c);
-      if (curr != compose) c = 0;   // composer closed: drop the remaining presses
+  } else if (ev == BUTTON_EVENT_LONG_PRESS) {
+    // Home from anywhere, except that a message being written is never thrown away. Never CLI
+    // rescue: that is for the joystick, and nothing happens here while it would apply.
+    if (millis() - ui_started_at >= RESCUE_WINDOW_MILLIS && checkDisplayOn(KEY_CANCEL) != 0 && !(curr == compose && ((ComposeScreen*)compose)->hasText())) {
+      gotoDashboard();
     }
-  } else if (ev == BUTTON_EVENT_DOUBLE_CLICK) {
-    checkDisplayOn(KEY_CANCEL);
-    startSignalProbe(true);
-    c = 0;
-  } else if (ev == BUTTON_EVENT_TRIPLE_CLICK) {
-    c = handleTripleClick(KEY_SELECT);
   }
 #elif defined(PIN_USER_BTN)
   int ev = user_btn.check();
@@ -7900,6 +7783,8 @@ void UITask::loop() {
     next_backlight_btn_check = millis() + 300;
   }
 #endif
+
+  if (c == KEY_ENTER && millis() - _enter_guard_start < ENTER_GUARD_MILLIS) c = 0;
 
   if (c != 0 && curr) {
     curr->handleInput(c);
@@ -8354,7 +8239,7 @@ char UITask::checkDisplayOn(char c) {
 }
 
 char UITask::handleLongPress(char c) {
-  if (millis() - ui_started_at < 8000) {   // long press in first 8 seconds since startup -> CLI/rescue
+  if (millis() - ui_started_at < RESCUE_WINDOW_MILLIS) {   // long press in first 8 seconds since startup -> CLI/rescue
     the_mesh.enterCLIRescue();
     c = 0;   // consume event
   } else {
@@ -8370,16 +8255,14 @@ char UITask::handleDoubleClick(char c) {
 }
 
 void UITask::startSignalProbe(bool manual) {
-  if (_probe_active) return;  // already probing
-
   HomeScreen* hs = home ? (HomeScreen*)home : nullptr;
   if (!hs) return;
 
-  // Don't interfere with NearbyScreen scan, active pings, or user composing
-  if (hs->_scan_active) return;
-  if (_auto_ping_queue_count > 0) return;
-  if (_auto_ping_pending) return;
-  if (hs->_ct_ping_pending) return;
+  // Don't interfere with another probe, NearbyScreen scan, active pings, or user composing
+  if (_probe_active || hs->_scan_active || _auto_ping_queue_count > 0 || _auto_ping_pending || hs->_ct_ping_pending) {
+    if (manual) showAlert("Busy, try again", 1200);
+    return;
+  }
   if (curr == compose || curr == contact_select || curr == channel_select) return;
 
   // Start discovery scan

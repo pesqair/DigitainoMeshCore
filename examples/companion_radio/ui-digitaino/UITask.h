@@ -54,11 +54,14 @@ class UITask : public DigitainoUI {
 #endif
 
   UIScreen* splash;
-  UIScreen* home;
+  UIScreen* dashboard;     // the home page
+  UIScreen* menu;          // main menu and quick actions
+  UIScreen* home;          // all other pages (HomeScreen)
   UIScreen* compose;
   UIScreen* contact_select;
   UIScreen* channel_select;
   UIScreen* curr;
+  UIScreen* _page_return;  // where Back from a page's top level goes: dashboard or menu
 
   void userLedHandler();
 
@@ -67,9 +70,13 @@ class UITask : public DigitainoUI {
   char handleLongPress(char c);
   char handleDoubleClick(char c);
   char handleTripleClick(char c);
-  void startSignalProbe(bool manual = true);
+  void openQuickActions();
+  void leavePage();
 
+  friend class MenuScreen;
   void setCurrScreen(UIScreen* c);
+  unsigned long _enter_guard_start = 0;
+  void guardEnter() { _enter_guard_start = millis(); }   // ignore Enter for a moment
   void newMsg(uint8_t path_len, const char* from_name, const char* text, int channel_idx, const uint8_t* path);
   bool shouldBeep() const;
 
@@ -145,8 +152,11 @@ public:
   bool _preset_pending;
   bool _preset_add_mode;  // true = compose will save as preset instead of sending
 
-  void gotoHomeScreen() { setCurrScreen(home); }
-  void gotoMessagesScreen();
+  void gotoDashboard();
+  void gotoMenu(bool keep_position);
+  void openPage(uint8_t page, UIScreen* from);
+  void closePage();
+  void backToPage() { setCurrScreen(home); }   // from the composer and the pickers
   void gotoMessagesScreenFiltered(int channel_idx, const char* dm_name);
   void gotoComposeScreen();
   void gotoContactSelect(bool gps_mode = false);
@@ -181,6 +191,8 @@ public:
 #endif
   }
 
+  void startSignalProbe(bool manual = true);
+  void sendAdvert();
   void toggleBuzzer();
   bool getGPSState();
   void toggleGPS();
