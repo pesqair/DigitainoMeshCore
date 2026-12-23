@@ -491,6 +491,7 @@ int MyMesh::getRecentlyHeard(AdvertPath dest[], int max_num) {
 }
 
 int MyMesh::sendPathFind(ContactInfo& contact, uint32_t& est_timeout) {
+  endUIRequest();
   uint32_t tag;
   // Path discovery: flood a telemetry request (same approach as iOS app)
   uint8_t req_data[9];
@@ -507,6 +508,7 @@ int MyMesh::sendPathFind(ContactInfo& contact, uint32_t& est_timeout) {
 }
 
 int MyMesh::sendStatusReq(const ContactInfo& contact, uint32_t& est_timeout) {
+  endUIRequest();
   uint32_t tag;
   int result = sendRequest(contact, REQ_TYPE_GET_STATUS, tag, est_timeout);
   if (result != MSG_SEND_FAILED) {
@@ -585,6 +587,7 @@ void MyMesh::startDiscoveryScan(uint32_t tag) {
 }
 
 int MyMesh::sendTelemetryReq(const ContactInfo& contact, uint32_t& est_timeout) {
+  endUIRequest();
   uint32_t tag;
   int result = sendRequest(contact, REQ_TYPE_GET_TELEMETRY_DATA, tag, est_timeout);
   if (result != MSG_SEND_FAILED) {
@@ -973,13 +976,29 @@ bool MyMesh::isUIResponse(const ContactInfo &contact, uint32_t tag) {
     ui_pending_path_tag = 0;
     return true;
   }
-  return (ui_pending_telemetry != 0 && tag == ui_pending_telemetry) ||
-         (ui_pending_status != 0 && memcmp(&ui_pending_status, contact.id.pub_key, 4) == 0);
+  if (ui_ended_telemetry != 0 && tag == ui_ended_telemetry) {   // too late, but the app did not ask for it either
+    ui_ended_telemetry = 0;
+    return true;
+  }
+  if ((ui_pending_telemetry != 0 && tag == ui_pending_telemetry) ||
+      (ui_pending_status != 0 && memcmp(&ui_pending_status, contact.id.pub_key, 4) == 0)) return true;
+  // A status answer has no tag to go by: the first unclaimed response from that sender is it
+  if (ui_ended_status != 0 && memcmp(&ui_ended_status, contact.id.pub_key, 4) == 0) {
+    ui_ended_status = 0;
+    return true;
+  }
+  return false;
 }
 
 void MyMesh::onContactResponse(const ContactInfo &contact, const uint8_t *data, uint8_t len) {
   uint32_t tag;
   memcpy(&tag, data, 4);
+
+  // The UI recognizes a status answer only by its sender. One whose tag belongs to another
+  // request, from the app or the UI, is not a status.
+  bool other_answer = tag != 0 && (tag == pending_telemetry || tag == pending_req || tag == pending_discovery ||
+                                   tag == ui_pending_telemetry ||
+                                   tag == ui_ended_telemetry || tag == ui_pending_path_tag);
 
   if (pending_login && memcmp(&pending_login, contact.id.pub_key, 4) == 0) { // check for login response
     // yes, is response to pending sendLogin()
@@ -1091,7 +1110,7 @@ void MyMesh::onContactResponse(const ContactInfo &contact, const uint8_t *data, 
   }
 
   // Check for UI-initiated status response (need batt_mv at 0 and uptime at 20..23 of RepeaterStats)
-  if (_ui && len >= 4 + 24 && ui_pending_status &&
+  if (_ui && len >= 4 + 24 && ui_pending_status && !other_answer &&
       memcmp(&ui_pending_status, contact.id.pub_key, 4) == 0) {
     ui_pending_status = 0;
     // Parse RepeaterStats: batt_mv at offset 0, uptime at offset 20 (relative to data+4)
@@ -1147,11 +1166,12 @@ void MyMesh::onControlDataRecv(mesh::Packet *packet) {
     memcpy(&resp_tag, &packet->payload[2], 4);
     if (resp_tag == ui_discover_tag && ui_discover_tag != 0) {
       uint8_t node_type = packet->payload[0] & 0x0F;
-      int8_t snr_x4 = packet->payload[1];
+      int8_t rx_snr_x4 = packet->_snr;
+      int8_t tx_snr_x4 = (int8_t)packet->payload[1];   // how well the node heard our request
       int16_t rssi = (int16_t)_radio->getLastRSSI();
       const uint8_t* pub_key = &packet->payload[6];
       uint8_t pub_key_len = packet->payload_len - 6;
-      _ui->onDiscoverResponse(node_type, snr_x4, rssi, packet->path_len, pub_key, pub_key_len);
+      _ui->onDiscoverResponse(node_type, rx_snr_x4, tx_snr_x4, rssi, packet->path_len, pub_key, pub_key_len);
     }
   }
 
@@ -1337,6 +1357,8 @@ MyMesh::MyMesh(mesh::Radio &radio, mesh::RNG &rng, mesh::RTCClock &rtc, SimpleMe
   app_target_ver = 0;
   clearPendingReqs();
   ui_pending_ping_start = 0;
+  ui_ended_telemetry = 0;
+  ui_ended_status = 0;
   next_ack_idx = 0;
   sign_data = NULL;
   dirty_contacts_expiry = 0;

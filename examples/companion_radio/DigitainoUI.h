@@ -56,17 +56,18 @@ public:
     uint8_t id_hash[4];  // full advertised repeater hash for display (1-4 bytes)
     uint8_t id_len = 0;  // # valid bytes in id_hash; 0 => fall back to 1-byte id
     int8_t rx_snr_x4;   // RX: how well we hear them (from retransmission)
-    int8_t tx_snr_x4;   // TX: how well they hear us (from ping snr_there)
+    int8_t tx_snr_x4;   // TX: how well they hear us (from a ping or a probe answer)
     bool has_rx;         // RX data available
-    bool has_tx;         // TX data available (ping succeeded)
+    bool has_tx;         // TX data available (ping or probe answered)
     bool tx_failed;      // ping was attempted but failed
     unsigned long last_heard;  // millis() when last RX'd from this repeater
     uint16_t rx_count;   // number of packets received from this repeater
-    uint16_t tx_count;   // number of ack'd pings to this repeater
+    uint16_t tx_count;   // number of successful exchanges: answered pings and probes
     uint32_t last_rtt_ms; // last ping round-trip time in ms (0 = unknown)
     uint8_t fail_count;           // consecutive ping failures (for backoff)
     unsigned long last_fail_time; // millis() when last failure occurred
-    unsigned long last_ping_time; // millis() when last ping was sent to this repeater
+    unsigned long last_ping_time; // millis() when TX was last checked: ping sent, or probe answered
+    unsigned long last_tx_time;   // millis() when tx_snr_x4 was measured
   };
   SignalEntry _signals[SIGNAL_MAX];
   uint8_t _signal_count = 0;
@@ -213,6 +214,13 @@ public:
     e.id = hash[0];
   }
 
+  void removeSignal(int i) {
+    if (i < 0 || i >= _signal_count) return;
+    for (int j = i; j < _signal_count - 1; j++) _signals[j] = _signals[j + 1];
+    _signal_count--;
+    if (_signal_cycle >= _signal_count) _signal_cycle = 0;
+  }
+
   // Drop entries not heard within prune_ms. Called from UITask::loop() every pass
   // (not just from the status-bar render) so the table can't go stale while the
   // display is off or the signal bars are hidden. Watched repeaters are exempt —
@@ -220,9 +228,7 @@ public:
   void pruneStaleSignals(unsigned long prune_ms) {
     for (int i = 0; i < _signal_count; ) {
       if (millis() - _signals[i].last_heard > prune_ms && !isWatchedSignal(_signals[i])) {
-        for (int j = i; j < _signal_count - 1; j++) _signals[j] = _signals[j + 1];
-        _signal_count--;
-        if (_signal_cycle >= _signal_count && _signal_count > 0) _signal_cycle = 0;
+        removeSignal(i);
       } else {
         i++;
       }
@@ -271,6 +277,17 @@ public:
     return signalScore(a) > signalScore(b);
   }
 
+  // The positions in _signals[] in that order; `order` needs room for SIGNAL_MAX. Returns
+  // how many. The table itself is never sorted, so nothing has to follow entries around.
+  uint8_t sortSignals(uint8_t* order) const {
+    for (int i = 0; i < _signal_count; i++) {
+      int j = i;
+      for (; j > 0 && signalRanksAbove(_signals[i], _signals[order[j - 1]]); j--) order[j] = order[j - 1];
+      order[j] = i;
+    }
+    return _signal_count;
+  }
+
   // Serialize the live signal table for SYNC_ID_SIGNAL_BARS (radio -> app), already in
   // canonical display order (best first) so the app mirrors the OLED without re-sorting.
   // Layout: [ver=1][count] then count x { id, rx_x4, tx_x4, flags, age_s(LE), rtt_ms(LE) }
@@ -281,17 +298,8 @@ public:
     uint8_t count = _signal_count;
     if ((uint16_t)(2 + count * 11) > max) count = (uint8_t)((max - 2) / 11);
 
-    // Sort an index copy (never mutate the live _signals[]) into canonical order.
     uint8_t order[SIGNAL_MAX];
-    for (uint8_t k = 0; k < _signal_count; k++) order[k] = k;
-    for (int a = 1; a < (int)_signal_count; a++) {
-      uint8_t key = order[a];
-      int b = a - 1;
-      while (b >= 0 && signalRanksAbove(_signals[key], _signals[order[b]])) {
-        order[b + 1] = order[b]; b--;
-      }
-      order[b + 1] = key;
-    }
+    sortSignals(order);
 
     uint16_t i = 0;
     out[i++] = 2;       // version 2: per-entry { id_len, h0,h1,h2, rx, tx, flags, age(2), rtt(2) }
@@ -354,6 +362,44 @@ public:
       }
     }
     _auto_ping_next_time = millis() + 200;
+  }
+
+  // A repeater answered a signal probe. That one exchange measures both directions, so no
+  // ping is needed, and it works for repeaters that are not in the contacts.
+  // rx_snr_x4: how well we heard the answer; tx_snr_x4: how well the repeater heard us.
+  void onProbeAnswer(const uint8_t* pub_key, uint8_t key_len, int8_t rx_snr_x4, int8_t tx_snr_x4) {
+    if (key_len == 0) return;
+    // The full pub_key is known, so store up to 3 bytes (not the path's hash size). That lets
+    // the entry be told apart from another repeater sharing the same first byte — otherwise
+    // a 1-byte entry is ambiguous and unpingable.
+    uint8_t len = key_len < 3 ? key_len : 3;
+    rememberRepeaterHash(pub_key, len);   // persist: discovery confirms identity
+
+    int idx = -1;
+    for (int i = 0; i < _signal_count; i++) {
+      if (_signals[i].id == pub_key[0]) { idx = i; break; }
+    }
+    if (idx < 0) {
+      if (_signal_count >= SIGNAL_MAX) return;
+      idx = _signal_count++;
+      memset(&_signals[idx], 0, sizeof(_signals[idx]));
+    } else if (_signals[idx].id_len >= 2) {
+      // The table is keyed by the first byte. If the entry is already known by more bytes and
+      // they differ, this is another repeater: its answer must not be credited to this one.
+      uint8_t n = _signals[idx].id_len < len ? _signals[idx].id_len : len;
+      if (memcmp(_signals[idx].id_hash, pub_key, n) != 0) return;
+    }
+    SignalEntry& e = _signals[idx];
+    if (len > e.id_len) setSignalHash(e, pub_key, len);
+    e.rx_snr_x4 = e.has_rx ? (int8_t)((e.rx_snr_x4 * 3 + rx_snr_x4) / 4) : rx_snr_x4;   // as in onRxPacket()
+    e.has_rx = true;
+    e.rx_count++;
+    e.tx_snr_x4 = tx_snr_x4;
+    e.has_tx = true;
+    e.tx_failed = false;
+    e.fail_count = 0;
+    e.tx_count++;
+    e.last_heard = e.last_tx_time = e.last_ping_time = _signal_time = millis();
   }
 
   virtual void onRxPacket(uint8_t first_path_byte, const uint8_t* hash, uint8_t hash_len, int16_t rssi, int8_t snr_x4) {
@@ -439,7 +485,8 @@ public:
   virtual void onTelemetryResponse(const ContactInfo& contact, float voltage, float temperature, float gps_lat = 0, float gps_lon = 0) { }
   virtual void onStatusResponse(const ContactInfo& contact, uint32_t uptime_secs, uint16_t batt_mv) { }
   virtual void onPingResponse(uint32_t latency_ms, float snr_there, float snr_back) { }
-  virtual void onDiscoverResponse(uint8_t node_type, int8_t snr_x4, int16_t rssi, uint8_t path_len, const uint8_t* pub_key, uint8_t pub_key_len) { }
+  // rx_snr_x4: how well we heard the node's answer; tx_snr_x4: how well it heard our request
+  virtual void onDiscoverResponse(uint8_t node_type, int8_t rx_snr_x4, int8_t tx_snr_x4, int16_t rssi, uint8_t path_len, const uint8_t* pub_key, uint8_t pub_key_len) { }
   virtual void addToMsgLog(const char* origin, const char* text, bool is_sent, uint8_t path_len = 0, int channel_idx = -1, const char* contact_name = NULL, const uint8_t* path = NULL, const uint8_t* packet_hash = NULL, uint32_t expected_ack = 0, const uint8_t* contact_key = NULL) { }
   virtual void onAckReceived(uint32_t ack_hash, int16_t rssi = 0, int8_t snr_x4 = 0) { }
   virtual void updateMsgLogRetry(const char* text, const char* contact_name, const uint8_t* packet_hash, uint32_t expected_ack, const uint8_t* contact_key) { }

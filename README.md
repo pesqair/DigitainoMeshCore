@@ -42,35 +42,37 @@ The conversations found in the message log (the last 16 messages): one per chann
 
 ### Contacts
 
-Contact list sorted by most recently heard, with favorites shown first (marked with `*`). Filter by type using LEFT/RIGHT: All, Contacts, or Repeaters.
+Favorites first (marked with `*`), then the most recently heard; with more than 64 contacts the first 64 in that order. LEFT/RIGHT changes the filter: All, People or Repeaters.
 
-Each contact shows hash prefix (`<XX>`), name, type suffix (`[D]`irect, `[N]` hops, `[R:D]` repeater direct, `[R:N]` repeater hops, `[Rm]` room, `[S]` sensor), and last-heard age.
+Each row shows the name (for anything but people after the first byte of the public key), the type and hops (`D` direct, `2` hops, `?` unknown, `RD`/`R2`/`R?` for a repeater, `Rm` room, `S` sensor) and the age, or `--` while the clock is not set or if it was never heard.
 
-**Contact Actions** (ENTER on a contact):
-- **Chat nodes**: Send DM, Find Path, Telemetry, Send GPS, Request Location, Navigate
-- **Repeaters**: Ping, Find Path, Telemetry, Status, Navigate (if GPS available)
-- **Sensors**: Find Path, Telemetry, Navigate (if GPS available)
-- Cached info displayed below actions: last heard, path/signal, battery, temperature, uptime
+ENTER opens the contact's card, with its actions and below them what is known about it (last heard, path and signal, battery, temperature, uptime):
+- **People**: Message, Find path, Telemetry, Send location (asks first), Ask location
+- **Repeaters**: Ping, Find path, Telemetry, Status
+- **Rooms and sensors**: Find path, Telemetry
+- **Navigate**, if the position is known
 
-**Ping Repeater**: Sends a trace packet to a repeater and measures round-trip time, signal strength in both directions (how well the repeater heard you, and how well you heard the repeater). Available for repeater-type contacts in both Contacts and Nearby views.
+**Ping** measures the round-trip time and the signal strength in both directions (how well the repeater heard you, and how well you heard the repeater).
 
-All async operations (path discovery, telemetry, status, ping, location requests) show a waiting state with timeout.
+Requests show a waiting page, then the answer. CANCEL goes back to the card, also while waiting; without an answer the page closes by itself. ENTER closes an answer too, except that on a received location it navigates there.
 
-### Recent
+### Recently heard
 
-List of recently heard nodes with names and time since last heard.
+The last 16 nodes that sent an advert, with the time since then. ENTER opens the card of the node; if it is not in the contacts, that only shows when it was heard.
 
 ### Signals
 
-Dedicated view of all tracked repeater signal entries, sorted by most recently heard (youngest at top). Each row shows the repeater hex ID, RX signal bars (▼) and TX signal bars (▲) using the same visual style as the status bar, packet counts (rx/tx, matching bar order), and age. Columns are fixed-width so entries stay aligned regardless of missing data. TX column shows green bars when ping succeeded, red `X` when failed, or flashing `?` when a ping is in flight (steady `?` when idle/unknown).
+The repeaters heard, best first: links that work in both directions, then the strongest. Each row shows the first byte of the repeater's ID, RX (▼) and TX (▲) signal bars, packet counts (rx/tx) and age. In the TX column `X` means that the ping failed, a flashing `?` that one is in flight, and a steady `?` that nothing is known. A dot marks a watched repeater. The line at the bottom has the exact values of the selected repeater: SNR in both directions and round-trip time. While this page is open, the status bar shows the noise floor (`NF-118`, in dBm) instead of the best repeater.
 
-**Actions** (ENTER on a signal entry):
-- **Ping**: Queue an immediate ping to the repeater (clears previous TX data)
-- **Delete**: Remove the signal entry from the list
+ENTER on a repeater opens its card, with its name if exactly one contact matches:
+- **Ping**: queue a ping to the repeater now (clears previous TX data)
+- **Watch** / **Unwatch**: alert when the repeater goes silent or no longer hears you
+- **Probe all**: start a signal probe (see Status Bar)
+- **Delete**: remove the repeater from the list and stop watching it (asks first)
 
-Detail view shows repeater name (if in contacts), RX/TX SNR in dB, packet counts, RTT, and age. Scrollable with UP/DOWN to see all details.
+ENTER on the empty page starts a probe.
 
-Signal data is kept fresh by a priority-based refresh sweep every 60 seconds: the best repeater (bidirectional, strongest signal) is re-pinged first if stale (>60s), then remaining entries are refreshed if stale (>120s) or previously failed. The best repeater goes first in the ping queue so if it fails, the next-best is tried immediately. Ping responses update both TX and RX signal data. New signal entries are suppressed while a ping is in flight to prevent reply routing from creating spurious entries. Signal entries persist across message sends and probes — new data merges into existing entries rather than replacing them. Manual pings from the detail view show a visible alert with round-trip time or failure status.
+Signal data is kept fresh by a priority-based refresh sweep every 60 seconds: the best repeater (bidirectional, strongest signal) is re-pinged first if stale (>60s), then remaining entries are refreshed if stale (>120s) or previously failed. The best repeater goes first in the ping queue so if it fails, the next-best is tried immediately. Ping responses update both TX and RX signal data. New signal entries are suppressed while a ping is in flight to prevent reply routing from creating spurious entries. Signal entries persist across message sends and probes — new data merges into existing entries rather than replacing them. A repeater that is not in the contacts can't be pinged: the TX value from a probe is shown for five minutes. Manual pings from the card show a visible alert with round-trip time or failure status.
 
 ### Packets
 
@@ -80,11 +82,11 @@ Raw packet log showing packet type, first hop, RSSI, SNR, and age. Press ENTER f
 
 Displays current radio configuration: frequency, spreading factor, bandwidth, coding rate, TX power, and noise floor.
 
-### Nearby
+### Nearby scan
 
-Active discovery of nearby repeaters and sensors. Press ENTER to scan; results appear within 8 seconds. Shows discovered nodes with hash prefix, name (or `<XX> ???` if unknown), and SNR.
+Active discovery of repeaters and sensors in range. ENTER on the first row scans for 8 seconds, or scans again. The results show the first byte of the public key, the name (or `unknown`) and the SNR.
 
-ENTER on a result opens the action menu (same as Contacts) if the node is in the contact database. Press RIGHT to rescan at any time.
+ENTER on a result opens its card: RX (how well we hear it), TX (how well it heard us), RSSI, hops and type, and for a node in the contacts also the actions of its contact card. Only one scan or signal probe can run at a time.
 
 ### GPS
 
@@ -132,7 +134,7 @@ Top bar of the menu and of most pages other than Home:
   - **RX (▼)**: Shows how well you hear nearby repeaters. Builds up a picture over time as packets arrive — the reading smooths out rather than jumping on every packet. Always shows the most recently heard repeater.
   - **TX (▲)**: Shows how well repeaters hear you. The device automatically pings repeaters it hears to measure this. Shows `?` while waiting for a response, red `X` if the ping failed, green bars when successful.
   - **Arrow blink**: The ▼ and ▲ arrows blink green briefly when a packet is received or sent.
-  - **Signal probe**: Choose "Signal probe" in the quick actions (hold ENTER), or press ENTER on an empty Signals page, to do a full scan for nearby repeaters and ping each one. Also runs automatically if no packets have been heard for 5 minutes (or sooner in motion mode).
+  - **Signal probe**: Choose "Signal probe" in the quick actions (hold ENTER), or "Probe all" on a repeater's card, or press ENTER on an empty Signals page, to send one request that every repeater in range answers within a few seconds. Each one is listed with how well we hear it and how well it heard us, also if it is not in the contacts. No pings are needed. Repeaters limit how often they answer (by default four times in two minutes). Also runs automatically if no packets have been heard for 5 minutes (or sooner in motion mode).
   - **Periodic discovery**: In motion mode, a discovery sweep runs every 120s (normal) / 60s (bike) / 30s (drive) to find new repeaters entering range, even when existing signals are still fresh.
 
 ## Companion App Sync

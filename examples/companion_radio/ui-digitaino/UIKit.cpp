@@ -19,6 +19,10 @@ void drawSignalBars(DisplayDriver& d, int x, int y, int bars, bool up_arrow, int
   }
 }
 
+int snrToBars(int8_t snr_x4) {
+  return snr_x4 > 40 ? 4 : snr_x4 > 20 ? 3 : snr_x4 > 0 ? 2 : snr_x4 > -40 ? 1 : 0;
+}
+
 void drawBattery(DisplayDriver& d, int x, int y, int percent) {
   if (percent < 0) percent = 0;
   if (percent > 100) percent = 100;

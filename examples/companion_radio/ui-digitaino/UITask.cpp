@@ -8,6 +8,7 @@
 #include "Dashboard.h"
 #include "MenuTree.h"
 #include "MessagesUI.h"
+#include "NodesUI.h"
 #include "QuickReplies.h"
 
 #if !UI_HAS_JOYSTICK
@@ -200,12 +201,8 @@ class HomeScreen : public UIScreen {
 #if MESHWX_WEATHER
     WEATHER,
 #endif
-    TRACE,
-    RECENT,
-    SIGNALS,
     PACKETS,
     RADIO,
-    NEARBY,
 #if ENV_INCLUDE_GPS == 1
     GPS,
     NAV,
@@ -254,130 +251,6 @@ class HomeScreen : public UIScreen {
   // Radio page TX power edit state
   bool _radio_edit_mode;          // true = currently adjusting TX power
   int8_t _radio_edit_power;       // value being edited; written to prefs only on ENTER
-  uint8_t _ct_filter;  // 0=All, 1=Contacts, 2=Repeaters
-  AdvertPath recent[UI_RECENT_LIST_SIZE];
-
-  // Cached contact info (persists across page visits)
-  struct ContactCache {
-    uint8_t pub_key_prefix[4];  // first 4 bytes of pub key for matching
-    bool valid;
-    // Path info
-    bool has_path_info;
-    uint8_t path_hops;          // decoded hop count (0 = direct)
-    uint8_t path_hash_size;     // bytes per hop in path[] (1..3; 0 treated as 1)
-    uint8_t path[MAX_PATH_SIZE];
-    int16_t rssi;
-    int8_t  snr_x4;
-    // Telemetry info
-    bool has_telem;
-    float voltage;
-    float temperature;  // -274 = not available
-    // Status info (repeaters)
-    bool has_status;
-    uint32_t uptime_secs;
-    uint16_t batt_mv;
-    // GPS from telemetry response
-    bool has_gps;
-    float gps_lat, gps_lon;  // decimal degrees
-  };
-  #define CT_CACHE_SIZE 16
-  ContactCache _ct_cache[CT_CACHE_SIZE];
-
-  ContactCache* findOrCreateCache(const uint8_t* pub_key) {
-    // Find existing
-    for (int i = 0; i < CT_CACHE_SIZE; i++) {
-      if (_ct_cache[i].valid && memcmp(_ct_cache[i].pub_key_prefix, pub_key, 4) == 0)
-        return &_ct_cache[i];
-    }
-    // Find empty slot
-    for (int i = 0; i < CT_CACHE_SIZE; i++) {
-      if (!_ct_cache[i].valid) {
-        memset(&_ct_cache[i], 0, sizeof(ContactCache));
-        memcpy(_ct_cache[i].pub_key_prefix, pub_key, 4);
-        _ct_cache[i].valid = true;
-        return &_ct_cache[i];
-      }
-    }
-    // Overwrite oldest (slot 0)
-    memset(&_ct_cache[0], 0, sizeof(ContactCache));
-    memcpy(_ct_cache[0].pub_key_prefix, pub_key, 4);
-    _ct_cache[0].valid = true;
-    return &_ct_cache[0];
-  }
-
-  ContactCache* findCache(const uint8_t* pub_key) {
-    for (int i = 0; i < CT_CACHE_SIZE; i++) {
-      if (_ct_cache[i].valid && memcmp(_ct_cache[i].pub_key_prefix, pub_key, 4) == 0)
-        return &_ct_cache[i];
-    }
-    return NULL;
-  }
-
-  // Contacts page state
-  uint8_t _ct_sel;           // selected contact in list
-  uint16_t _ct_sorted[64];   // sorted contact indices (favorites first)
-  int _ct_count;             // number of contacts in sorted list
-  bool _ct_action;           // true = showing action menu for selected contact
-  uint8_t _ct_action_sel;    // selected action in menu
-  uint8_t _ct_action_count;  // number of available actions
-  uint8_t _ct_detail_scroll; // scroll offset in detail/action view
-  uint8_t _ct_action_key[PUB_KEY_SIZE]; // pub_key of contact in action menu (stable across re-sorts)
-  // Path discovery sub-state
-  bool _ct_path_pending;
-  unsigned long _ct_path_timeout;
-  uint8_t _ct_path_key[PUB_KEY_SIZE];
-  bool    _ct_path_found;
-  char    _ct_target_name[32];
-  // Telemetry sub-state
-  bool _ct_telem_pending;
-  unsigned long _ct_telem_timeout;
-  bool _ct_telem_done;
-  // Status sub-state
-  bool _ct_status_pending;
-  unsigned long _ct_status_timeout;
-  bool _ct_status_done;
-  // Ping sub-state
-  bool _ct_ping_pending;
-  unsigned long _ct_ping_timeout;
-  bool _ct_ping_done;
-  uint32_t _ct_ping_latency;
-  float _ct_ping_snr_there;
-  float _ct_ping_snr_back;
-  // GPS request sub-state
-  bool _ct_gps_pending;
-  unsigned long _ct_gps_timeout;
-  bool _ct_gps_done;     // location received
-  bool _ct_gps_no_fix;   // responded but no GPS
-
-  // Nearby scan state
-  struct ScanResult {
-    bool valid;
-    uint8_t pub_key[PUB_KEY_SIZE];
-    uint8_t node_type;
-    int8_t snr_x4;
-    int16_t rssi;
-    uint8_t path_len;
-    char name[32];
-    bool in_contacts;
-  };
-  #define SCAN_RESULT_SIZE 16
-  ScanResult _scan_results[SCAN_RESULT_SIZE];
-  int _scan_count;
-  bool _scan_active;
-  unsigned long _scan_timeout;
-  uint32_t _scan_tag;
-  uint8_t _scan_sel;
-  bool _scan_action;
-  uint8_t _scan_action_sel;
-  uint8_t _scan_action_count;
-  uint8_t _scan_detail_scroll;
-
-  // Signals page state
-  uint8_t _sig_sel;
-  bool _sig_action;
-  uint8_t _sig_action_id;      // the repeater whose action card is open
-  uint8_t _sig_action_sel;
-  uint8_t _sig_detail_scroll;
 
   // Weather page state
   uint8_t _wx_view = 0;        // WXV_* below
@@ -391,125 +264,6 @@ class HomeScreen : public UIScreen {
   uint8_t _wx_pos = 0;         // letter being changed
   bool _wx_blink = false;      // flips every render: the "!" of an alert over us
 
-  // Fills `sorted` with contact indices: favorites first, then most recently heard first.
-  // filter: 0=All, 1=Contacts, 2=Repeaters. Returns the count.
-  static int sortContacts(uint16_t* sorted, int max, uint8_t filter) {
-    int count = 0;
-    int n = the_mesh.getNumContacts();
-    int fav_start = 0, fav_count = 0;
-    // First pass: favorites
-    for (int i = 0; i < n && count < max; i++) {
-      ContactInfo ci;
-      if (the_mesh.getSavedContact(i, ci) && (ci.flags & 0x01)) {
-        if (filter == 1 && ci.type != ADV_TYPE_CHAT) continue;
-        if (filter == 2 && ci.type != ADV_TYPE_REPEATER) continue;
-        sorted[count++] = i;
-        fav_count++;
-      }
-    }
-    // Second pass: non-favorites
-    int nonfav_start = count;
-    for (int i = 0; i < n && count < max; i++) {
-      ContactInfo ci;
-      if (the_mesh.getSavedContact(i, ci) && !(ci.flags & 0x01)) {
-        if (filter == 1 && ci.type != ADV_TYPE_CHAT) continue;
-        if (filter == 2 && ci.type != ADV_TYPE_REPEATER) continue;
-        sorted[count++] = i;
-      }
-    }
-    int nonfav_count = count - nonfav_start;
-    // Sort each group by lastmod descending (most recently heard first)
-    // Simple insertion sort (small N, no stdlib qsort context pointer needed)
-    auto sortGroup = [](uint16_t* arr, int count) {
-      for (int i = 1; i < count; i++) {
-        uint16_t key = arr[i];
-        ContactInfo ci_key;
-        the_mesh.getSavedContact(key, ci_key);
-        int j = i - 1;
-        while (j >= 0) {
-          ContactInfo ci_j;
-          the_mesh.getSavedContact(arr[j], ci_j);
-          if (ci_j.lastmod >= ci_key.lastmod) break;
-          arr[j + 1] = arr[j];
-          j--;
-        }
-        arr[j + 1] = key;
-      }
-    };
-    sortGroup(&sorted[fav_start], fav_count);
-    sortGroup(&sorted[nonfav_start], nonfav_count);
-    return count;
-  }
-
-  void rebuildContactsSorted() {
-    _ct_count = sortContacts(_ct_sorted, 64, _ct_filter);
-    if (_ct_sel >= _ct_count && _ct_count > 0) _ct_sel = _ct_count - 1;
-  }
-
-  // Shows that a path search is running, then its result
-  void startPathWait(const ContactInfo& ci, uint32_t est_timeout) {
-    _ct_path_pending = true;
-    _ct_path_found = false;
-    _ct_detail_scroll = 0;
-    _ct_path_timeout = millis() + est_timeout + 2000;
-    strncpy(_ct_target_name, ci.name, sizeof(_ct_target_name));
-    _ct_target_name[sizeof(_ct_target_name) - 1] = '\0';
-    memcpy(_ct_path_key, ci.id.pub_key, PUB_KEY_SIZE);
-  }
-
-  void reselectContact(const char* name) {
-    rebuildContactsSorted();
-    ContactInfo ci;
-    for (int i = 0; i < _ct_count; i++) {
-      if (the_mesh.getSavedContact(_ct_sorted[i], ci) && strcmp(ci.name, name) == 0) {
-        _ct_sel = i;
-        return;
-      }
-    }
-  }
-
-  // Decode a contact's out_path_len (the encoded packet path_len byte: top 2 bits =
-  // hash_size-1, low 6 bits = hop count) into a plain hop count. Returns -1 when the
-  // path is unknown/flood-only (OUT_PATH_UNKNOWN). Optionally reports bytes-per-hop.
-  static int decodeOutPathHops(uint8_t out_path_len, uint8_t* hash_size_out = NULL) {
-    if (out_path_len == OUT_PATH_UNKNOWN) { if (hash_size_out) *hash_size_out = 1; return -1; }
-    uint8_t hop_count = out_path_len & 0x3F;
-    uint8_t hash_size = (out_path_len >> 6) + 1;
-    if (hash_size_out) *hash_size_out = hash_size;
-    return hop_count;
-  }
-
-  // Find contact by pub_key (stable across re-sorts)
-  bool getContactByKey(const uint8_t* pub_key, ContactInfo& out_ci) {
-    int n = the_mesh.getNumContacts();
-    for (int i = 0; i < n; i++) {
-      if (the_mesh.getSavedContact(i, out_ci) && memcmp(out_ci.id.pub_key, pub_key, PUB_KEY_SIZE) == 0) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  // Resolve a signal entry's contact name by matching as many advertised hash bytes
-  // as we captured (id_hash/id_len), not just the 1-byte id. A short prefix can be
-  // ambiguous (e.g. two repeaters both starting 0xAB), so we only return a name when
-  // exactly one contact matches — otherwise NULL, so we never show a wrong name.
-  const char* resolveSignalName(const DigitainoUI::SignalEntry& se, char* buf, size_t buflen) {
-    uint8_t mlen = (se.id_len >= 1 && se.id_len <= PUB_KEY_SIZE) ? se.id_len : 1;
-    const uint8_t* mkey = (se.id_len >= 1) ? se.id_hash : &se.id;
-    int n = the_mesh.getNumContacts();
-    int matches = 0;
-    ContactInfo ci;
-    for (int i = 0; i < n; i++) {
-      if (the_mesh.getSavedContact(i, ci) && memcmp(ci.id.pub_key, mkey, mlen) == 0) {
-        if (++matches > 1) return NULL;  // ambiguous prefix — don't guess
-        strncpy(buf, ci.name, buflen - 1);
-        buf[buflen - 1] = '\0';
-      }
-    }
-    return matches == 1 ? buf : NULL;
-  }
-
   static bool clockIsSet(uint32_t now) { return now > CLOCK_SET_AFTER; }
 
   // "Tue 23 Dec", or an empty string while the clock is not set
@@ -521,11 +275,6 @@ class HomeScreen : public UIScreen {
     if (!clockIsSet(now)) return;
     DateTime dt(now + tzSecs());
     snprintf(buf, len, "%s %d %s", days[dt.dayOfTheWeek()], dt.day(), months[dt.month() - 1]);
-  }
-
-  static int snrToBars(int8_t snr_x4) {
-    float snr = (float)snr_x4 / 4.0f;
-    return snr > 10 ? 4 : snr > 5 ? 3 : snr > 0 ? 2 : snr > -10 ? 1 : 0;
   }
 
   // Repeaters not heard for this long are dropped; sooner while moving
@@ -603,7 +352,8 @@ class HomeScreen : public UIScreen {
     return bx - 2;
   }
 
-  void renderStatusBar(DisplayDriver& display) {
+  // noise_floor: in place of the best repeater, for pages that show the repeaters themselves
+  void renderStatusBar(DisplayDriver& display, bool noise_floor) {
     display.setColor(UIColor::primary_txt);
     display.setTextSize(1);
 
@@ -626,7 +376,18 @@ class HomeScreen : public UIScreen {
     // 3. Signal bars (when _show_snr is ON)
     // Unified layout: AA ▼[BARS] ▲[BARS] [mute][bat]
     // Draw order (right-to-left): TX bars, RX bars, hex ID
-    if (_show_snr) {
+    if (_show_snr && noise_floor) {
+      // As wide as ID, RX and TX together, so that the rest of the bar stays where it is
+      const int slot_w = 12 + 2 + 11 + 1 + 11;
+      int floor_dbm = radio_driver.getNoiseFloor();
+      char nf[7];
+      if (floor_dbm < 0) snprintf(nf, sizeof(nf), "NF%d", floor_dbm);
+      else strcpy(nf, "NF ?");   // not measured yet
+      display.setColor(UIColor::secondary_txt);
+      display.setCursor(right_x - (int)strlen(nf) * 6, 3);
+      display.print(nf);
+      right_x -= slot_w + 1;
+    } else if (_show_snr) {
       int bars_w = 11;
       int bars_y = 3;
 
@@ -666,7 +427,7 @@ class HomeScreen : public UIScreen {
           display.fillRect(bars_x, bars_y + 2, 5, 1);
         }
         if (entry.has_tx) {
-          int tx_bars = snrToBars(entry.tx_snr_x4);
+          int tx_bars = uikit::snrToBars(entry.tx_snr_x4);
           for (int b = 0; b < 4; b++) {
             int bh = 3 + b * 2;
             int bx = bars_x + b * 3;
@@ -694,7 +455,7 @@ class HomeScreen : public UIScreen {
         right_x -= 1;  // gap between TX and RX
 
         // Compute RX bars from entry
-        int rx_bars = snrToBars(entry.rx_snr_x4);
+        int rx_bars = uikit::snrToBars(entry.rx_snr_x4);
 
         // Draw RX bars with down-arrow (▼) on bar 0
         right_x -= bars_w;
@@ -731,7 +492,7 @@ class HomeScreen : public UIScreen {
         _needs_fast_refresh = true;
 
         // Compute RX bars from live data
-        int rx_bars = snrToBars(_task->_last_rx_snr_x4);
+        int rx_bars = uikit::snrToBars(_task->_last_rx_snr_x4);
 
         // Draw RX bars with down-arrow (▼)
         right_x -= bars_w;
@@ -889,13 +650,13 @@ class HomeScreen : public UIScreen {
 
   // The status bar as it is drawn above every page and the menu. Returns true while something
   // in it is animated.
-  bool drawTopBar(DisplayDriver& display) {
+  bool drawTopBar(DisplayDriver& display, bool noise_floor = false) {
     display.setColor(UIColor::title_bkg);
     display.fillRect(0, 0, display.width(), 12);
     _needs_fast_refresh = false;
     display.setTextSize(1);
     display.setColor(UIColor::primary_txt);
-    renderStatusBar(display);
+    renderStatusBar(display, noise_floor);
     return _needs_fast_refresh;
   }
 
@@ -1724,1061 +1485,35 @@ public:
      : _task(task), _rtc(rtc), _sensors(sensors), _node_prefs(node_prefs), _page(0),
        _show_voltage(node_prefs->ui_flags & 0x01), _show_speed(node_prefs->ui_flags & 0x04),
        _show_snr(node_prefs->ui_flags & 0x02), _beep_on_ble(node_prefs->ui_flags & 0x08), _auto_tx_check(!(node_prefs->ui_flags & 0x10)), _motion_mode_setting((node_prefs->ui_flags >> 5) & 0x03), _pkt_sel(0), _pkt_detail(false), _pkt_detail_scroll(0), _max_speed(0), _odometer(0), _odo_last(0), _odo_last_lat(0), _odo_last_lon(0), _nav_screen_lock(false), _nav_has_waypoint(false),
-       _page_active(false), _settings_sel(0), _radio_edit_mode(false), _radio_edit_power(0), _ct_filter(0),
-       _ct_sel(0), _ct_count(0), _ct_action(false), _ct_action_sel(0), _ct_action_count(0), _ct_detail_scroll(0),
-       _ct_path_pending(false), _ct_path_found(false),
-       _ct_telem_pending(false), _ct_telem_done(false),
-       _ct_status_pending(false), _ct_status_done(false),
-       _ct_ping_pending(false), _ct_ping_done(false),
-       _ct_gps_pending(false), _ct_gps_done(false), _ct_gps_no_fix(false),
-       _scan_count(0), _scan_active(false), _scan_timeout(0), _scan_tag(0),
-       _scan_sel(0), _scan_action(false), _scan_action_sel(0), _scan_action_count(0), _scan_detail_scroll(0),
-       _sig_sel(0), _sig_action(false), _sig_action_id(0), _sig_action_sel(0), _sig_detail_scroll(0),
-       sensors_lpp(200) { memset(_ct_cache, 0, sizeof(_ct_cache)); memset(_scan_results, 0, sizeof(_scan_results)); }
+       _page_active(false), _settings_sel(0), _radio_edit_mode(false), _radio_edit_power(0),
+       sensors_lpp(200) { }
 
   bool isInSubState() const {
-    return _pkt_detail || _ct_action || _ct_path_pending || _ct_telem_pending ||
-           _ct_telem_done || _ct_status_pending || _ct_status_done ||
-           _ct_ping_pending || _ct_ping_done ||
-           _ct_gps_pending || _ct_gps_done || _ct_gps_no_fix ||
-           _scan_action || _sig_action || _wx_detail || _wx_pick || _radio_edit_mode;
+    return _pkt_detail || _wx_detail || _wx_pick || _radio_edit_mode;
   }
 
-  // Closes an action card whose entry is gone (pruned, evicted, or removed by the app).
-  // Returns true if it closed one.
-  bool dropStaleCard() {
-    if (_page == HomePage::SIGNALS) {
-      bool stale = false;
-      if (_sig_action) {   // the table can shift under the card: follow the repeater, not the row
-        int i = 0;
-        while (i < _task->_signal_count && _task->_signals[i].id != _sig_action_id) i++;
-        if (i < _task->_signal_count) _sig_sel = i;
-        else { _sig_action = false; stale = true; }
-      }
-      if (_sig_sel >= _task->_signal_count) _sig_sel = _task->_signal_count > 0 ? _task->_signal_count - 1 : 0;
-      return stale;
-    }
-    ContactInfo ci;
-    if (_page == HomePage::NEARBY && _scan_action) {
-      if (_scan_sel < _scan_count) {
-        ScanResult& sr = _scan_results[_scan_sel];
-        if (sr.in_contacts && getContactByKey(sr.pub_key, ci)) return false;
-        sr.in_contacts = false;
-      } else {
-        _scan_sel = _scan_count > 0 ? _scan_count - 1 : 0;
-      }
-      _scan_action = false;
-      return true;
-    }
-    if (_page == HomePage::TRACE && _ct_action && !getContactByKey(_ct_action_key, ci)) {
-      _ct_action = false;
-      return true;
-    }
-    return false;
-  }
-
-  // Leaves every detail view, menu, edit and pending request, so that the page opened next
-  // starts at its top level. List selections are kept.
+  // Leaves every detail view and edit, so that the page opened next starts at its top level.
+  // List selections are kept.
   void resetModes() {
     _pkt_detail = false;
     _pkt_detail_scroll = 0;
-    _ct_action = false;
-    _ct_detail_scroll = 0;
-    _ct_path_pending = _ct_path_found = false;
-    _ct_telem_pending = _ct_telem_done = false;
-    _ct_status_pending = _ct_status_done = false;
-    _ct_ping_pending = _ct_ping_done = false;
-    _ct_gps_pending = _ct_gps_done = _ct_gps_no_fix = false;
-    if (_scan_active && _scan_count == 0) _scan_tag = 0;   // cut short: not "No results"
-    _scan_active = false;   // it only times out while shown, and blocks signal probes until then
-    _scan_action = false;
-    _scan_detail_scroll = 0;
-    _sig_action = false;
-    _sig_detail_scroll = 0;
     _radio_edit_mode = false;
     _nav_screen_lock = false;
     _wx_detail = false;
     _wx_pick = false;
   }
 
-  // Simulate word wrapping to count lines (matches drawStringMaxWidth behavior)
-  int getTextLines(DisplayDriver& display, const char* str, int max_width) {
-    if (max_width <= 0 || !str || !str[0]) return 1;
-    int lines = 1;
-    int lineWidth = 0;
-    const char* p = str;
-    while (*p) {
-      // Find next word: advance past non-break chars, then include the break char
-      const char* wEnd = p;
-      while (*wEnd && *wEnd != ' ' && *wEnd != '-' && *wEnd != '/') wEnd++;
-      if (*wEnd) wEnd++; // include the space/dash/slash
-      // Measure this word segment
-      char word[80];
-      int wLen = wEnd - p;
-      if (wLen >= (int)sizeof(word)) wLen = sizeof(word) - 1;
-      memcpy(word, p, wLen);
-      word[wLen] = 0;
-      int wWidth = display.getTextWidth(word);
-      if (lineWidth + wWidth >= max_width && lineWidth > 0) {
-        lines++;
-        lineWidth = wWidth;
-      } else {
-        lineWidth += wWidth;
-      }
-      p = wEnd;
-    }
-    return lines;
-  }
-
   int render(DisplayDriver& display) override {
     char tmp[80];
     _wx_blink = !_wx_blink;
-    drawTopBar(display);   // may prune signals
-    dropStaleCard();
+    drawTopBar(display);
 
 #if MESHWX_WEATHER
     if (_page == HomePage::WEATHER) {
       renderWeather(display);
     } else
 #endif
-    if (_page == HomePage::RECENT) {
-      the_mesh.getRecentlyHeard(recent, UI_RECENT_LIST_SIZE);
-      display.setColor(UIColor::primary_txt);
-      int y = TOP_BAR_H + 2;
-      for (int i = 0; i < UI_RECENT_LIST_SIZE; i++, y += 10) {
-        auto a = &recent[i];
-        if (a->name[0] == 0) continue;  // empty slot
-        int secs = _rtc->getCurrentTime() - a->recv_timestamp;
-        if (secs < 60) {
-          sprintf(tmp, "%ds", secs);
-          _needs_fast_refresh = true;
-        } else if (secs < 60*60) {
-          sprintf(tmp, "%dm", secs / 60);
-        } else {
-          sprintf(tmp, "%dh", secs / (60*60));
-        }
-
-        int timestamp_width = display.getTextWidth(tmp);
-        int max_name_width = display.width() - timestamp_width - 1;
-
-        char filtered_recent_name[sizeof(a->name)];
-        display.translateUTF8ToBlocks(filtered_recent_name, a->name, sizeof(filtered_recent_name));
-        display.drawTextEllipsized(0, y, max_name_width, filtered_recent_name);
-        display.setCursor(display.width() - timestamp_width - 1, y);
-        display.print(tmp);
-      }
-    } else if (_page == HomePage::TRACE) {
-      display.setTextSize(1);
-      if (_ct_gps_pending || _ct_gps_done || _ct_gps_no_fix) {
-        display.setColor(UIColor::title_txt);
-        snprintf(tmp, sizeof(tmp), "Location: %s", _ct_target_name);
-        display.setCursor(0, TOP_BAR_H + 6);
-        display.printWordWrap(tmp, display.width());
-        int cy = TOP_BAR_H + 6 + getTextLines(display, tmp, display.width()) * 10 - _ct_detail_scroll * 10;
-        if (_ct_gps_done) {
-          ContactCache* cc = findCache(_ct_path_key);
-          display.setColor(UIColor::secondary_txt);
-          if (cc && cc->has_gps) {
-            snprintf(tmp, sizeof(tmp), "%.5f, %.5f", cc->gps_lat, cc->gps_lon);
-            if (cy >= TOP_BAR_H && cy < display.height())
-              display.drawTextEllipsized(0, cy, display.width(), tmp);
-            if (cy + 10 >= TOP_BAR_H && cy + 10 < display.height()) {
-              display.setColor(UIColor::primary_txt);
-              display.drawTextCentered(display.width() / 2, cy + 10, "ENTER to navigate");
-            }
-          } else {
-            if (cy >= TOP_BAR_H && cy < display.height())
-              display.drawTextEllipsized(0, cy, display.width(), "No GPS data");
-          }
-        } else if (_ct_gps_no_fix) {
-          display.setColor(UIColor::secondary_txt);
-          if (cy >= TOP_BAR_H && cy < display.height())
-            display.drawTextCentered(display.width() / 2, cy, "No GPS fix");
-        } else {
-          display.setColor(UIColor::secondary_txt);
-          if (cy >= TOP_BAR_H && cy < display.height())
-            display.drawTextCentered(display.width() / 2, cy, "Requesting...");
-          if (millis() > _ct_gps_timeout) {
-            _ct_gps_pending = false;
-            reselectContact(_ct_target_name);
-            _ct_action = true;
-            _task->showAlert("Location timeout", 1200);
-          }
-        }
-      } else if (_ct_ping_pending || _ct_ping_done) {
-        display.setColor(UIColor::title_txt);
-        snprintf(tmp, sizeof(tmp), "Ping: %s", _ct_target_name);
-        display.setCursor(0, TOP_BAR_H + 6);
-        display.printWordWrap(tmp, display.width());
-        int cy = TOP_BAR_H + 6 + getTextLines(display, tmp, display.width()) * 10 - _ct_detail_scroll * 10;
-        if (_ct_ping_done) {
-          display.setColor(UIColor::primary_txt);
-          snprintf(tmp, sizeof(tmp), "RTT: %lums", (unsigned long)_ct_ping_latency);
-          if (cy >= TOP_BAR_H && cy < display.height())
-            display.drawTextEllipsized(0, cy, display.width(), tmp);
-          snprintf(tmp, sizeof(tmp), "SNR there: %.1fdB", _ct_ping_snr_there);
-          if (cy + 10 >= TOP_BAR_H && cy + 10 < display.height())
-            display.drawTextEllipsized(0, cy + 10, display.width(), tmp);
-          snprintf(tmp, sizeof(tmp), "SNR back: %.1fdB", _ct_ping_snr_back);
-          if (cy + 20 >= TOP_BAR_H && cy + 20 < display.height())
-            display.drawTextEllipsized(0, cy + 20, display.width(), tmp);
-        } else {
-          display.setColor(UIColor::secondary_txt);
-          if (cy >= TOP_BAR_H && cy < display.height())
-            display.drawTextCentered(display.width() / 2, cy, "Pinging...");
-          if (millis() > _ct_ping_timeout) {
-            _ct_ping_pending = false;
-            reselectContact(_ct_target_name);
-            _ct_action = true;
-            _task->showAlert("Ping timeout", 1200);
-          }
-        }
-      } else if (_ct_status_pending || _ct_status_done) {
-        display.setColor(UIColor::title_txt);
-        snprintf(tmp, sizeof(tmp), "Status: %s", _ct_target_name);
-        display.setCursor(0, TOP_BAR_H + 6);
-        display.printWordWrap(tmp, display.width());
-        int cy = TOP_BAR_H + 6 + getTextLines(display, tmp, display.width()) * 10 - _ct_detail_scroll * 10;
-        if (_ct_status_done) {
-          ContactCache* cc = findCache(_ct_path_key);
-          display.setColor(UIColor::secondary_txt);
-          if (cc && cc->has_status) {
-            uint32_t up = cc->uptime_secs;
-            uint32_t d = up / 86400; uint32_t h = (up % 86400) / 3600; uint32_t m = (up % 3600) / 60;
-            if (d > 0)
-              snprintf(tmp, sizeof(tmp), "Up: %lud %luh %lum", d, h, m);
-            else
-              snprintf(tmp, sizeof(tmp), "Up: %luh %lum", h, m);
-            if (cy >= TOP_BAR_H && cy < display.height())
-              display.drawTextEllipsized(0, cy, display.width(), tmp);
-            snprintf(tmp, sizeof(tmp), "Power: %umV", cc->batt_mv);
-            if (cy + 10 >= TOP_BAR_H && cy + 10 < display.height())
-              display.drawTextEllipsized(0, cy + 10, display.width(), tmp);
-          } else {
-            if (cy >= TOP_BAR_H && cy < display.height())
-              display.drawTextEllipsized(0, cy, display.width(), "No data");
-          }
-        } else {
-          display.setColor(UIColor::secondary_txt);
-          if (cy >= TOP_BAR_H && cy < display.height())
-            display.drawTextCentered(display.width() / 2, cy, "Waiting...");
-          if (millis() > _ct_status_timeout) {
-            _ct_status_pending = false;
-            reselectContact(_ct_target_name);
-            _ct_action = true;
-            _task->showAlert("Status timeout", 1200);
-          }
-        }
-      } else if (_ct_telem_pending || _ct_telem_done) {
-        display.setColor(UIColor::title_txt);
-        snprintf(tmp, sizeof(tmp), "Telemetry: %s", _ct_target_name);
-        display.setCursor(0, TOP_BAR_H + 6);
-        display.printWordWrap(tmp, display.width());
-        int cy = TOP_BAR_H + 6 + getTextLines(display, tmp, display.width()) * 10 - _ct_detail_scroll * 10;
-        if (_ct_telem_done) {
-          ContactCache* cc = findCache(_ct_path_key);
-          display.setColor(UIColor::secondary_txt);
-          if (cc && cc->has_telem) {
-            snprintf(tmp, sizeof(tmp), "Batt: %.2fV", cc->voltage);
-            if (cy >= TOP_BAR_H && cy < display.height())
-              display.drawTextEllipsized(0, cy, display.width(), tmp);
-            if (cc->temperature > -274) {
-              snprintf(tmp, sizeof(tmp), "Temp: %.1fC", cc->temperature);
-              if (cy + 10 >= TOP_BAR_H && cy + 10 < display.height())
-                display.drawTextEllipsized(0, cy + 10, display.width(), tmp);
-            }
-          } else {
-            if (cy >= TOP_BAR_H && cy < display.height())
-              display.drawTextEllipsized(0, cy, display.width(), "No data");
-          }
-        } else {
-          display.setColor(UIColor::secondary_txt);
-          if (cy >= TOP_BAR_H && cy < display.height())
-            display.drawTextCentered(display.width() / 2, cy, "Waiting...");
-          if (millis() > _ct_telem_timeout) {
-            _ct_telem_pending = false;
-            reselectContact(_ct_target_name);
-            _ct_action = true;
-            _task->showAlert("Telem timeout", 1200);
-          }
-        }
-      } else if (_ct_path_pending) {
-        // Path discovery in progress
-        display.setColor(UIColor::title_txt);
-        snprintf(tmp, sizeof(tmp), "Finding: %s", _ct_target_name);
-        display.setCursor(0, TOP_BAR_H + 6);
-        display.printWordWrap(tmp, display.width());
-        int cy = TOP_BAR_H + 6 + getTextLines(display, tmp, display.width()) * 10 - _ct_detail_scroll * 10;
-        if (_ct_path_found) {
-          ContactCache* cc = findCache(_ct_path_key);
-          if (cc && cc->has_path_info) {
-            if (cc->path_hops > 0) {
-              snprintf(tmp, sizeof(tmp), "Found! %d hops", cc->path_hops);
-              display.setColor(UIColor::title_txt);
-              if (cy >= TOP_BAR_H && cy < display.height())
-                display.drawTextEllipsized(0, cy, display.width(), tmp);
-              // Hop hex chain
-              char hops[48] = "";
-              int pos = 0;
-              uint8_t cphs = cc->path_hash_size > 0 ? cc->path_hash_size : 1;
-              for (int h = 0; h < cc->path_hops && pos < 44; h++) {
-                pos += snprintf(hops + pos, sizeof(hops) - pos, "%s%02X", h > 0 ? " " : "", cc->path[h * cphs]);
-              }
-              display.setColor(UIColor::secondary_txt);
-              if (cy + 10 >= TOP_BAR_H && cy + 10 < display.height())
-                display.drawTextEllipsized(0, cy + 10, display.width(), hops);
-              float snr_f = (float)cc->snr_x4 / 4.0f;
-              snprintf(tmp, sizeof(tmp), "RSSI:%d SNR:%.1f", cc->rssi, snr_f);
-              if (cy + 20 >= TOP_BAR_H && cy + 20 < display.height())
-                display.drawTextEllipsized(0, cy + 20, display.width(), tmp);
-            } else {
-              display.setColor(UIColor::title_txt);
-              if (cy >= TOP_BAR_H && cy < display.height())
-                display.drawTextEllipsized(0, cy, display.width(), "Found! Direct");
-              float snr_f = (float)cc->snr_x4 / 4.0f;
-              snprintf(tmp, sizeof(tmp), "RSSI:%d SNR:%.1f", cc->rssi, snr_f);
-              display.setColor(UIColor::secondary_txt);
-              if (cy + 10 >= TOP_BAR_H && cy + 10 < display.height())
-                display.drawTextEllipsized(0, cy + 10, display.width(), tmp);
-            }
-          } else {
-            display.setColor(UIColor::title_txt);
-            if (cy >= TOP_BAR_H && cy < display.height())
-              display.drawTextCentered(display.width() / 2, cy, "Path updated!");
-          }
-        } else {
-          display.setColor(UIColor::secondary_txt);
-          if (cy >= TOP_BAR_H && cy < display.height())
-            display.drawTextCentered(display.width() / 2, cy, "Searching...");
-          if (millis() > _ct_path_timeout) {
-            _ct_path_pending = false;
-            reselectContact(_ct_target_name);
-            _ct_action = true;
-            _task->showAlert("No path found", 1200);
-          }
-        }
-      } else if (_ct_action) {
-        // Contact detail + action menu
-        ContactInfo ci;
-        if (getContactByKey(_ct_action_key, ci)) {
-          display.setColor(UIColor::title_txt);
-          char ct_hdr[48];
-          snprintf(ct_hdr, sizeof(ct_hdr), "<%02X> %s", ci.id.pub_key[0], ci.name);
-          display.drawTextEllipsized(0, TOP_BAR_H, display.width(), ct_hdr);
-
-          // Build combined list: actions first, then cached info lines
-          const char* items[14];
-          bool item_is_action[14];
-          int item_count = 0;
-
-          // Actions
-          if (ci.type == ADV_TYPE_CHAT) {
-            items[item_count] = "Send DM"; item_is_action[item_count++] = true;
-            items[item_count] = "Find Path"; item_is_action[item_count++] = true;
-            items[item_count] = "Telemetry"; item_is_action[item_count++] = true;
-#if ENV_INCLUDE_GPS == 1
-            items[item_count] = "Send GPS"; item_is_action[item_count++] = true;
-            items[item_count] = "Req Location"; item_is_action[item_count++] = true;
-#endif
-          } else if (ci.type == ADV_TYPE_REPEATER) {
-            items[item_count] = "Ping"; item_is_action[item_count++] = true;
-            items[item_count] = "Find Path"; item_is_action[item_count++] = true;
-            items[item_count] = "Telemetry"; item_is_action[item_count++] = true;
-            items[item_count] = "Status"; item_is_action[item_count++] = true;
-          } else {
-            items[item_count] = "Find Path"; item_is_action[item_count++] = true;
-            items[item_count] = "Telemetry"; item_is_action[item_count++] = true;
-          }
-#if ENV_INCLUDE_GPS == 1
-          {
-            // Show Navigate if contact has GPS (from advert or telemetry cache)
-            ContactCache* ncc = findCache(ci.id.pub_key);
-            bool has_advert_gps = (ci.gps_lat != 0 || ci.gps_lon != 0);
-            bool has_cached_gps = (ncc && ncc->has_gps);
-            if (has_advert_gps || has_cached_gps) {
-              items[item_count] = "Navigate"; item_is_action[item_count++] = true;
-            }
-          }
-#endif
-          _ct_action_count = item_count;  // number of selectable actions
-
-          // Cached info lines (not selectable)
-          static char info_lines[6][40];
-
-          // Last heard
-          {
-            uint32_t now = the_mesh.getRTCClock()->getCurrentTime();
-            if (ci.lastmod > 0 && now >= ci.lastmod) {
-              uint32_t ago = now - ci.lastmod;
-              if (ago < 60) snprintf(info_lines[5], sizeof(info_lines[5]), "Heard: %lus ago", (unsigned long)ago);
-              else if (ago < 3600) snprintf(info_lines[5], sizeof(info_lines[5]), "Heard: %lum ago", (unsigned long)(ago / 60));
-              else if (ago < 86400) snprintf(info_lines[5], sizeof(info_lines[5]), "Heard: %luh ago", (unsigned long)(ago / 3600));
-              else snprintf(info_lines[5], sizeof(info_lines[5]), "Heard: %lud ago", (unsigned long)(ago / 86400));
-            } else {
-              strcpy(info_lines[5], "Heard: never");
-            }
-            items[item_count] = info_lines[5]; item_is_action[item_count++] = false;
-          }
-          ContactCache* cc = findCache(ci.id.pub_key);
-          if (cc && cc->has_path_info) {
-            if (cc->path_hops > 0) {
-              char hops[24] = "";
-              int pos = 0;
-              uint8_t cphs = cc->path_hash_size > 0 ? cc->path_hash_size : 1;
-              for (int h = 0; h < cc->path_hops && pos < 20; h++) {
-                pos += snprintf(hops + pos, sizeof(hops) - pos, "%s%02X", h > 0 ? " " : "", cc->path[h * cphs]);
-              }
-              snprintf(info_lines[0], sizeof(info_lines[0]), "Path: %s", hops);
-            } else {
-              strcpy(info_lines[0], "Path: Direct");
-            }
-            items[item_count] = info_lines[0]; item_is_action[item_count++] = false;
-            float snr_f = (float)cc->snr_x4 / 4.0f;
-            snprintf(info_lines[1], sizeof(info_lines[1]), "RSSI:%d SNR:%.1f", cc->rssi, snr_f);
-            items[item_count] = info_lines[1]; item_is_action[item_count++] = false;
-          }
-          if (cc && cc->has_telem) {
-            if (cc->temperature > -274) {
-              snprintf(info_lines[2], sizeof(info_lines[2]), "%.2fV  %.1fC", cc->voltage, cc->temperature);
-            } else {
-              snprintf(info_lines[2], sizeof(info_lines[2]), "Batt: %.2fV", cc->voltage);
-            }
-            items[item_count] = info_lines[2]; item_is_action[item_count++] = false;
-          }
-          if (cc && cc->has_status) {
-            uint32_t up = cc->uptime_secs;
-            uint32_t d = up / 86400; uint32_t h = (up % 86400) / 3600; uint32_t m = (up % 3600) / 60;
-            if (d > 0)
-              snprintf(info_lines[3], sizeof(info_lines[3]), "Up: %lud %luh %lum", d, h, m);
-            else
-              snprintf(info_lines[3], sizeof(info_lines[3]), "Up: %luh %lum", h, m);
-            items[item_count] = info_lines[3]; item_is_action[item_count++] = false;
-            snprintf(info_lines[4], sizeof(info_lines[4]), "RPwr: %umV", cc->batt_mv);
-            items[item_count] = info_lines[4]; item_is_action[item_count++] = false;
-          }
-
-          if (_ct_action_sel >= _ct_action_count && _ct_action_count > 0)
-            _ct_action_sel = _ct_action_count - 1;
-          if (_ct_detail_scroll > item_count - 1 && item_count > 0)
-            _ct_detail_scroll = item_count - 1;
-
-          int visible = 4;
-          int y = TOP_BAR_H + 10;
-          for (int i = _ct_detail_scroll; i < _ct_detail_scroll + visible && i < item_count; i++, y += 10) {
-            if (item_is_action[i] && i == _ct_action_sel) {
-              display.setColor(UIColor::title_txt);
-              display.setCursor(0, y);
-              display.print(">");
-            }
-            display.setColor(item_is_action[i] && i == _ct_action_sel ? UIColor::title_txt :
-                           item_is_action[i] ? UIColor::secondary_txt : UIColor::secondary_txt);
-            display.drawTextEllipsized(8, y, display.width() - 8, items[i]);
-          }
-        }
-      } else {
-        // Contact list
-        rebuildContactsSorted();
-        display.setColor(UIColor::title_txt);
-        const char* filter_name = _ct_filter == 0 ? "All" : _ct_filter == 1 ? "Contacts" : "Repeaters";
-        snprintf(tmp, sizeof(tmp), "-- %s (%d) --", filter_name, _ct_count);
-        display.drawTextCentered(display.width() / 2, TOP_BAR_H, tmp);
-
-        if (_ct_count == 0) {
-          display.setColor(UIColor::secondary_txt);
-          display.drawTextCentered(display.width() / 2, TOP_BAR_H + 22, "No contacts");
-        } else {
-          int visible = 4;
-          int scroll_top = 0;
-          if (_ct_sel >= visible) scroll_top = _ct_sel - visible + 1;
-          if (scroll_top > _ct_count - visible) scroll_top = _ct_count - visible;
-          if (scroll_top < 0) scroll_top = 0;
-
-          int y = TOP_BAR_H + 10;
-          for (int v = scroll_top; v < scroll_top + visible && v < _ct_count; v++, y += 10) {
-            ContactInfo ci;
-            if (the_mesh.getSavedContact(_ct_sorted[v], ci)) {
-              if (v == _ct_sel) {
-                display.setColor(UIColor::title_txt);
-                display.setCursor(0, y);
-                display.print(">");
-              }
-              display.setColor(v == _ct_sel ? UIColor::title_txt : UIColor::secondary_txt);
-              // Hash prefix
-              uint8_t hash = ci.id.pub_key[0];
-              char prefix[8];
-              snprintf(prefix, sizeof(prefix), "<%02X>", hash);
-              display.setCursor(8, y);
-              display.print(prefix);
-              int prefix_w = display.getTextWidth(prefix);
-              // Name with suffix
-              char line[48];
-              bool is_fav = (ci.flags & 0x01) != 0;
-              char suffix[12] = "";
-              // out_path_len is the encoded path_len byte; decode to a real hop count
-              // (>0 = hops, 0 = direct, <0 = unknown/flood).
-              int ci_hops = decodeOutPathHops(ci.out_path_len);
-              if (ci.type == ADV_TYPE_REPEATER) {
-                if (ci_hops > 0) snprintf(suffix, sizeof(suffix), "R:%d", ci_hops);
-                else if (ci_hops == 0) strcpy(suffix, "R:D");
-                else strcpy(suffix, "R:?");
-              } else if (ci.type == ADV_TYPE_ROOM) {
-                strcpy(suffix, "Rm");
-              } else if (ci.type == ADV_TYPE_SENSOR) {
-                strcpy(suffix, "S");
-              } else {
-                if (ci_hops > 0) snprintf(suffix, sizeof(suffix), "%d", ci_hops);
-                else if (ci_hops == 0) strcpy(suffix, "D");
-                else strcpy(suffix, "?");
-              }
-              snprintf(line, sizeof(line), "%s%s [%s]", is_fav ? "*" : "", ci.name, suffix);
-              // Compute contact staleness from lastmod
-              char age_buf[8] = "";
-              if (ci.lastmod > 0) {
-                int secs = _rtc->getCurrentTime() - ci.lastmod;
-                if (secs < 0) secs = 0;
-                if (secs < 60) { snprintf(age_buf, sizeof(age_buf), "%ds", secs); _needs_fast_refresh = true; }
-                else if (secs < 3600) snprintf(age_buf, sizeof(age_buf), "%dm", secs / 60);
-                else if (secs < 86400) snprintf(age_buf, sizeof(age_buf), "%dh", secs / 3600);
-                else snprintf(age_buf, sizeof(age_buf), "%dd", secs / 86400);
-              }
-              int age_w = age_buf[0] ? display.getTextWidth(age_buf) + 4 : 0;
-              int name_x = 8 + prefix_w + 2;
-              int name_avail = display.width() - name_x - age_w;
-              // Truncate name if needed (no ellipsis)
-              display.setCursor(name_x, y);
-              if (display.getTextWidth(line) <= name_avail) {
-                display.print(line);
-              } else {
-                // Print chars that fit
-                char trunc[48];
-                strncpy(trunc, line, sizeof(trunc));
-                trunc[sizeof(trunc) - 1] = '\0';
-                int len = strlen(trunc);
-                while (len > 0 && display.getTextWidth(trunc) > name_avail) {
-                  trunc[--len] = '\0';
-                }
-                display.print(trunc);
-              }
-              if (age_buf[0]) {
-                display.setCursor(display.width() - display.getTextWidth(age_buf) - 1, y);
-                display.print(age_buf);
-              }
-            }
-          }
-        }
-      }
-    } else if (_page == HomePage::NEARBY) {
-      display.setTextSize(1);
-      // Reuse the same pending sub-state rendering as contacts page
-      if (_ct_path_pending || _ct_path_found ||
-          _ct_telem_pending || _ct_telem_done ||
-          _ct_status_pending || _ct_status_done ||
-          _ct_ping_pending || _ct_ping_done ||
-          _ct_gps_pending || _ct_gps_done || _ct_gps_no_fix) {
-        // Render pending sub-states (same as contacts page)
-        if (_ct_gps_pending || _ct_gps_done || _ct_gps_no_fix) {
-          display.setColor(UIColor::title_txt);
-          snprintf(tmp, sizeof(tmp), "Location: %s", _ct_target_name);
-          display.setCursor(0, TOP_BAR_H + 6);
-          display.printWordWrap(tmp, display.width());
-          int cy = TOP_BAR_H + 6 + getTextLines(display, tmp, display.width()) * 10 - _ct_detail_scroll * 10;
-          if (_ct_gps_done) {
-            ContactCache* cc = findCache(_ct_path_key);
-            display.setColor(UIColor::secondary_txt);
-            if (cc && cc->has_gps) {
-              snprintf(tmp, sizeof(tmp), "%.5f, %.5f", cc->gps_lat, cc->gps_lon);
-              if (cy >= TOP_BAR_H && cy < display.height())
-                display.drawTextEllipsized(0, cy, display.width(), tmp);
-              if (cy + 10 >= TOP_BAR_H && cy + 10 < display.height()) {
-                display.setColor(UIColor::primary_txt);
-                display.drawTextCentered(display.width() / 2, cy + 10, "ENTER to navigate");
-              }
-            } else {
-              if (cy >= TOP_BAR_H && cy < display.height())
-                display.drawTextEllipsized(0, cy, display.width(), "No GPS data");
-            }
-          } else if (_ct_gps_no_fix) {
-            display.setColor(UIColor::secondary_txt);
-            if (cy >= TOP_BAR_H && cy < display.height())
-              display.drawTextCentered(display.width() / 2, cy, "No GPS fix");
-          } else {
-            display.setColor(UIColor::secondary_txt);
-            if (cy >= TOP_BAR_H && cy < display.height())
-              display.drawTextCentered(display.width() / 2, cy, "Requesting...");
-            if (millis() > _ct_gps_timeout) { _ct_gps_pending = false; _scan_action = true; _task->showAlert("Location timeout", 1200); }
-          }
-        } else if (_ct_ping_pending || _ct_ping_done) {
-          display.setColor(UIColor::title_txt);
-          snprintf(tmp, sizeof(tmp), "Ping: %s", _ct_target_name);
-          display.setCursor(0, TOP_BAR_H + 6);
-          display.printWordWrap(tmp, display.width());
-          int cy = TOP_BAR_H + 6 + getTextLines(display, tmp, display.width()) * 10 - _ct_detail_scroll * 10;
-          if (_ct_ping_done) {
-            display.setColor(UIColor::primary_txt);
-            snprintf(tmp, sizeof(tmp), "RTT: %lums", (unsigned long)_ct_ping_latency);
-            if (cy >= TOP_BAR_H && cy < display.height())
-              display.drawTextEllipsized(0, cy, display.width(), tmp);
-            snprintf(tmp, sizeof(tmp), "SNR there: %.1fdB", _ct_ping_snr_there);
-            if (cy + 10 >= TOP_BAR_H && cy + 10 < display.height())
-              display.drawTextEllipsized(0, cy + 10, display.width(), tmp);
-            snprintf(tmp, sizeof(tmp), "SNR back: %.1fdB", _ct_ping_snr_back);
-            if (cy + 20 >= TOP_BAR_H && cy + 20 < display.height())
-              display.drawTextEllipsized(0, cy + 20, display.width(), tmp);
-          } else {
-            display.setColor(UIColor::secondary_txt);
-            if (cy >= TOP_BAR_H && cy < display.height())
-              display.drawTextCentered(display.width() / 2, cy, "Pinging...");
-            if (millis() > _ct_ping_timeout) { _ct_ping_pending = false; _scan_action = true; _task->showAlert("Ping timeout", 1200); }
-          }
-        } else if (_ct_status_pending || _ct_status_done) {
-          display.setColor(UIColor::title_txt);
-          snprintf(tmp, sizeof(tmp), "Status: %s", _ct_target_name);
-          display.setCursor(0, TOP_BAR_H + 6);
-          display.printWordWrap(tmp, display.width());
-          int cy = TOP_BAR_H + 6 + getTextLines(display, tmp, display.width()) * 10 - _ct_detail_scroll * 10;
-          if (_ct_status_done) {
-            ContactCache* cc = findCache(_ct_path_key);
-            display.setColor(UIColor::secondary_txt);
-            if (cc && cc->has_status) {
-              uint32_t up = cc->uptime_secs;
-              uint32_t d = up / 86400; uint32_t h = (up % 86400) / 3600; uint32_t m = (up % 3600) / 60;
-              if (d > 0) snprintf(tmp, sizeof(tmp), "Up: %lud %luh %lum", d, h, m);
-              else snprintf(tmp, sizeof(tmp), "Up: %luh %lum", h, m);
-              if (cy >= TOP_BAR_H && cy < display.height())
-                display.drawTextEllipsized(0, cy, display.width(), tmp);
-              snprintf(tmp, sizeof(tmp), "Power: %umV", cc->batt_mv);
-              if (cy + 10 >= TOP_BAR_H && cy + 10 < display.height())
-                display.drawTextEllipsized(0, cy + 10, display.width(), tmp);
-            } else {
-              if (cy >= TOP_BAR_H && cy < display.height())
-                display.drawTextEllipsized(0, cy, display.width(), "No data");
-            }
-          } else {
-            display.setColor(UIColor::secondary_txt);
-            if (cy >= TOP_BAR_H && cy < display.height())
-              display.drawTextCentered(display.width() / 2, cy, "Waiting...");
-            if (millis() > _ct_status_timeout) { _ct_status_pending = false; _scan_action = true; _task->showAlert("Status timeout", 1200); }
-          }
-        } else if (_ct_telem_pending || _ct_telem_done) {
-          display.setColor(UIColor::title_txt);
-          snprintf(tmp, sizeof(tmp), "Telemetry: %s", _ct_target_name);
-          display.setCursor(0, TOP_BAR_H + 6);
-          display.printWordWrap(tmp, display.width());
-          int cy = TOP_BAR_H + 6 + getTextLines(display, tmp, display.width()) * 10 - _ct_detail_scroll * 10;
-          if (_ct_telem_done) {
-            ContactCache* cc = findCache(_ct_path_key);
-            display.setColor(UIColor::secondary_txt);
-            if (cc && cc->has_telem) {
-              snprintf(tmp, sizeof(tmp), "Batt: %.2fV", cc->voltage);
-              if (cy >= TOP_BAR_H && cy < display.height())
-                display.drawTextEllipsized(0, cy, display.width(), tmp);
-              if (cc->temperature > -274) {
-                snprintf(tmp, sizeof(tmp), "Temp: %.1fC", cc->temperature);
-                if (cy + 10 >= TOP_BAR_H && cy + 10 < display.height())
-                  display.drawTextEllipsized(0, cy + 10, display.width(), tmp);
-              }
-            } else {
-              if (cy >= TOP_BAR_H && cy < display.height())
-                display.drawTextEllipsized(0, cy, display.width(), "No data");
-            }
-          } else {
-            display.setColor(UIColor::secondary_txt);
-            if (cy >= TOP_BAR_H && cy < display.height())
-              display.drawTextCentered(display.width() / 2, cy, "Waiting...");
-            if (millis() > _ct_telem_timeout) { _ct_telem_pending = false; _scan_action = true; _task->showAlert("Telem timeout", 1200); }
-          }
-        } else if (_ct_path_pending) {
-          display.setColor(UIColor::title_txt);
-          snprintf(tmp, sizeof(tmp), "Finding: %s", _ct_target_name);
-          display.setCursor(0, TOP_BAR_H + 6);
-          display.printWordWrap(tmp, display.width());
-          int cy = TOP_BAR_H + 6 + getTextLines(display, tmp, display.width()) * 10 - _ct_detail_scroll * 10;
-          if (_ct_path_found) {
-            ContactCache* cc = findCache(_ct_path_key);
-            if (cc && cc->has_path_info) {
-              if (cc->path_hops > 0) {
-                snprintf(tmp, sizeof(tmp), "Found! %d hops", cc->path_hops);
-                display.setColor(UIColor::title_txt);
-                if (cy >= TOP_BAR_H && cy < display.height())
-                  display.drawTextEllipsized(0, cy, display.width(), tmp);
-              } else {
-                display.setColor(UIColor::title_txt);
-                if (cy >= TOP_BAR_H && cy < display.height())
-                  display.drawTextEllipsized(0, cy, display.width(), "Found! Direct");
-              }
-              float snr_f = (float)cc->snr_x4 / 4.0f;
-              snprintf(tmp, sizeof(tmp), "RSSI:%d SNR:%.1f", cc->rssi, snr_f);
-              display.setColor(UIColor::secondary_txt);
-              if (cy + 10 >= TOP_BAR_H && cy + 10 < display.height())
-                display.drawTextEllipsized(0, cy + 10, display.width(), tmp);
-            } else {
-              display.setColor(UIColor::title_txt);
-              if (cy >= TOP_BAR_H && cy < display.height())
-                display.drawTextCentered(display.width() / 2, cy, "Path updated!");
-            }
-          } else {
-            display.setColor(UIColor::secondary_txt);
-            if (cy >= TOP_BAR_H && cy < display.height())
-              display.drawTextCentered(display.width() / 2, cy, "Searching...");
-            if (millis() > _ct_path_timeout) { _ct_path_pending = false; _scan_action = true; _task->showAlert("No path found", 1200); }
-          }
-        }
-      } else if (_scan_action) {
-        // Action menu for selected scan result
-        ScanResult& sr = _scan_results[_scan_sel];
-        display.setColor(UIColor::title_txt);
-        char sr_hdr[48];
-        snprintf(sr_hdr, sizeof(sr_hdr), "<%02X> %s", sr.pub_key[0], sr.name);
-        display.drawTextEllipsized(0, TOP_BAR_H, display.width(), sr_hdr);
-
-        const char* items[12];
-        bool item_is_action[12];
-        int item_count = 0;
-
-        if (sr.in_contacts) {
-          if (sr.node_type == ADV_TYPE_REPEATER) {
-            items[item_count] = "Ping"; item_is_action[item_count++] = true;
-          }
-          items[item_count] = "Find Path"; item_is_action[item_count++] = true;
-          items[item_count] = "Telemetry"; item_is_action[item_count++] = true;
-          if (sr.node_type == ADV_TYPE_REPEATER) {
-            items[item_count] = "Status"; item_is_action[item_count++] = true;
-          }
-#if ENV_INCLUDE_GPS == 1
-          {
-            ContactInfo ci;
-            if (getContactByKey(sr.pub_key, ci)) {
-              ContactCache* ncc = findCache(ci.id.pub_key);
-              bool has_gps = (ci.gps_lat != 0 || ci.gps_lon != 0) || (ncc && ncc->has_gps);
-              if (has_gps) {
-                items[item_count] = "Navigate"; item_is_action[item_count++] = true;
-              }
-            }
-          }
-#endif
-        }
-        _scan_action_count = item_count;
-
-        // Info lines (always shown)
-        static char scan_info[4][40];
-        float snr_f = (float)sr.snr_x4 / 4.0f;
-        snprintf(scan_info[0], sizeof(scan_info[0]), "SNR: %.1f dB", snr_f);
-        items[item_count] = scan_info[0]; item_is_action[item_count++] = false;
-        snprintf(scan_info[1], sizeof(scan_info[1]), "RSSI: %d dBm", sr.rssi);
-        items[item_count] = scan_info[1]; item_is_action[item_count++] = false;
-        snprintf(scan_info[2], sizeof(scan_info[2]), "Hops: %d", sr.path_len);
-        items[item_count] = scan_info[2]; item_is_action[item_count++] = false;
-        snprintf(scan_info[3], sizeof(scan_info[3]), "Type: %s", sr.node_type == ADV_TYPE_REPEATER ? "Repeater" : "Sensor");
-        items[item_count] = scan_info[3]; item_is_action[item_count++] = false;
-
-        // Cached info from contacts
-        if (sr.in_contacts) {
-          ContactCache* cc = findCache(sr.pub_key);
-          static char scan_cache_info[4][40];
-          if (cc && cc->has_path_info) {
-            snprintf(scan_cache_info[0], sizeof(scan_cache_info[0]), "Path RSSI:%d SNR:%.1f", cc->rssi, (float)cc->snr_x4 / 4.0f);
-            items[item_count] = scan_cache_info[0]; item_is_action[item_count++] = false;
-          }
-          if (cc && cc->has_telem) {
-            snprintf(scan_cache_info[1], sizeof(scan_cache_info[1]), "Batt: %.2fV", cc->voltage);
-            items[item_count] = scan_cache_info[1]; item_is_action[item_count++] = false;
-          }
-          if (cc && cc->has_status) {
-            uint32_t up = cc->uptime_secs;
-            uint32_t d = up / 86400; uint32_t h = (up % 86400) / 3600; uint32_t m = (up % 3600) / 60;
-            if (d > 0)
-              snprintf(scan_cache_info[2], sizeof(scan_cache_info[2]), "Up: %lud %luh %lum", d, h, m);
-            else
-              snprintf(scan_cache_info[2], sizeof(scan_cache_info[2]), "Up: %luh %lum", h, m);
-            items[item_count] = scan_cache_info[2]; item_is_action[item_count++] = false;
-          }
-        }
-
-        if (_scan_action_sel >= _scan_action_count && _scan_action_count > 0)
-          _scan_action_sel = _scan_action_count - 1;
-        if (_scan_detail_scroll > item_count - 1 && item_count > 0)
-          _scan_detail_scroll = item_count - 1;
-
-        int visible = 4;
-        int y = TOP_BAR_H + 10;
-        for (int i = _scan_detail_scroll; i < _scan_detail_scroll + visible && i < item_count; i++, y += 10) {
-          if (item_is_action[i] && i == _scan_action_sel) {
-            display.setColor(UIColor::title_txt);
-            display.setCursor(0, y);
-            display.print(">");
-          }
-          display.setColor(item_is_action[i] && i == _scan_action_sel ? UIColor::title_txt : UIColor::secondary_txt);
-          display.drawTextEllipsized(8, y, display.width() - 8, items[i]);
-        }
-      } else {
-        // Scan result list
-        display.setColor(UIColor::title_txt);
-        snprintf(tmp, sizeof(tmp), "-- Nearby (%d) --", _scan_count);
-        display.drawTextCentered(display.width() / 2, TOP_BAR_H, tmp);
-
-        if (_scan_count == 0) {
-          display.setColor(UIColor::secondary_txt);
-          if (_scan_active) {
-            display.drawTextCentered(display.width() / 2, TOP_BAR_H + 22, "Scanning...");
-            if (millis() > _scan_timeout) {
-              _scan_active = false;
-              _scan_tag = 0;
-            }
-          } else if (_scan_tag != 0) {
-            display.drawTextCentered(display.width() / 2, TOP_BAR_H + 22, "No results");
-            display.drawTextCentered(display.width() / 2, TOP_BAR_H + 34, "RIGHT to rescan");
-          } else {
-            display.drawTextCentered(display.width() / 2, TOP_BAR_H + 22, "ENTER to scan");
-          }
-        } else {
-          // Check scan timeout
-          if (_scan_active && millis() > _scan_timeout) {
-            _scan_active = false;
-          }
-
-          int visible = 4;
-          int scroll_top = 0;
-          if (_scan_sel >= visible) scroll_top = _scan_sel - visible + 1;
-          if (scroll_top > _scan_count - visible) scroll_top = _scan_count - visible;
-          if (scroll_top < 0) scroll_top = 0;
-
-          int y = TOP_BAR_H + 10;
-          for (int v = scroll_top; v < scroll_top + visible && v < _scan_count; v++, y += 10) {
-            ScanResult& sr = _scan_results[v];
-            if (v == _scan_sel) {
-              display.setColor(UIColor::title_txt);
-              display.setCursor(0, y);
-              display.print(">");
-            }
-            display.setColor(v == _scan_sel ? UIColor::title_txt : UIColor::secondary_txt);
-            char line[48];
-            float snr_f = (float)sr.snr_x4 / 4.0f;
-            snprintf(line, sizeof(line), "<%02X> %s %.1f", sr.pub_key[0], sr.name, snr_f);
-            display.drawTextEllipsized(8, y, display.width() - 8, line);
-          }
-
-          if (_scan_active) {
-            display.setColor(UIColor::secondary_txt);
-            display.setCursor(display.width() - 18, TOP_BAR_H);
-            display.print("...");
-          }
-        }
-      }
-    } else if (_page == HomePage::SIGNALS) {
-      display.setTextSize(1);
-      if (_sig_action && _task->_signal_count > 0 && _sig_sel < _task->_signal_count) {
-        // Action menu for selected signal
-        DigitainoUI::SignalEntry& se = _task->_signals[_sig_sel];
-        // Build the captured hash hex (up to id_len bytes) for the header
-        char sig_hash_hex[9];
-        {
-          uint8_t hlen = (se.id_len >= 1 && se.id_len <= 4) ? se.id_len : 1;
-          int hp = 0;
-          for (uint8_t b = 0; b < hlen; b++) {
-            uint8_t hb = (se.id_len >= 1) ? se.id_hash[b] : se.id;
-            hp += snprintf(sig_hash_hex + hp, sizeof(sig_hash_hex) - hp, "%02X", hb);
-          }
-        }
-        char rpt_name_buf[32];
-        const char* rpt_name = resolveSignalName(se, rpt_name_buf, sizeof(rpt_name_buf));
-        if (rpt_name && rpt_name[0]) {
-          snprintf(tmp, sizeof(tmp), "<%s> %s", sig_hash_hex, rpt_name);
-        } else {
-          snprintf(tmp, sizeof(tmp), "<%s> Signal", sig_hash_hex);
-        }
-        display.setColor(UIColor::title_txt);
-        display.drawTextEllipsized(0, TOP_BAR_H, display.width(), tmp);
-
-        const char* items[9];
-        bool item_is_action[9];
-        int item_count = 0;
-        items[item_count] = "Ping"; item_is_action[item_count++] = true;
-        items[item_count] = "Delete"; item_is_action[item_count++] = true;
-        items[item_count] = _task->isWatchedSignal(se) ? "Unwatch" : "Watch";
-        item_is_action[item_count++] = true;
-
-        static char sig_info[5][40];
-        float rx_f = (float)se.rx_snr_x4 / 4.0f;
-        if (se.has_rx) snprintf(sig_info[0], sizeof(sig_info[0]), "RX: %.1f dB", rx_f);
-        else snprintf(sig_info[0], sizeof(sig_info[0]), "RX: ?");
-        items[item_count] = sig_info[0]; item_is_action[item_count++] = false;
-
-        if (se.has_tx) {
-          float tx_f = (float)se.tx_snr_x4 / 4.0f;
-          snprintf(sig_info[1], sizeof(sig_info[1]), "TX: %.1f dB", tx_f);
-        } else if (se.tx_failed) {
-          snprintf(sig_info[1], sizeof(sig_info[1]), "TX: FAILED");
-        } else {
-          snprintf(sig_info[1], sizeof(sig_info[1]), "TX: ?");
-        }
-        items[item_count] = sig_info[1]; item_is_action[item_count++] = false;
-
-        snprintf(sig_info[2], sizeof(sig_info[2]), "Pkts: %u rx / %u tx", se.rx_count, se.tx_count);
-        items[item_count] = sig_info[2]; item_is_action[item_count++] = false;
-
-        if (se.last_rtt_ms > 0)
-          snprintf(sig_info[3], sizeof(sig_info[3]), "RTT: %lums", (unsigned long)se.last_rtt_ms);
-        else
-          snprintf(sig_info[3], sizeof(sig_info[3]), "RTT: ?");
-        items[item_count] = sig_info[3]; item_is_action[item_count++] = false;
-
-        unsigned long age_s = (millis() - se.last_heard) / 1000;
-        if (age_s < 60) snprintf(sig_info[4], sizeof(sig_info[4]), "Age: %lus", age_s);
-        else snprintf(sig_info[4], sizeof(sig_info[4]), "Age: %lum", age_s / 60);
-        items[item_count] = sig_info[4]; item_is_action[item_count++] = false;
-
-        if (_sig_action_sel >= 3) _sig_action_sel = 2;
-        int max_scroll = item_count > 4 ? item_count - 4 : 0;
-        if (_sig_detail_scroll > max_scroll) _sig_detail_scroll = max_scroll;
-
-        int y = TOP_BAR_H + 10;
-        for (int i = _sig_detail_scroll; i < item_count && y < 64; i++, y += 10) {
-          if (item_is_action[i] && i == _sig_action_sel) {
-            display.setColor(UIColor::title_txt);
-            display.setCursor(0, y);
-            display.print(">");
-          }
-          display.setColor(item_is_action[i] && i == _sig_action_sel ? UIColor::title_txt : UIColor::secondary_txt);
-          display.drawTextEllipsized(8, y, display.width() - 8, items[i]);
-        }
-      } else {
-        // Signal list
-        display.setColor(UIColor::title_txt);
-        snprintf(tmp, sizeof(tmp), "-- Signals (%d) --", _task->_signal_count);
-        display.drawTextCentered(display.width() / 2, TOP_BAR_H, tmp);
-
-        if (_task->_signal_count == 0) {
-          display.setColor(UIColor::secondary_txt);
-          display.drawTextCentered(display.width() / 2, TOP_BAR_H + 22, "No signals yet");
-          display.drawTextCentered(display.width() / 2, TOP_BAR_H + 34, "ENTER: probe");
-        } else {
-          // Sort by the shared canonical order (best first) — matches the app + status bar
-          for (int i = 1; i < _task->_signal_count; i++) {
-            DigitainoUI::SignalEntry tmp_se = _task->_signals[i];
-            int j = i - 1;
-            while (j >= 0 && _task->signalRanksAbove(tmp_se, _task->_signals[j])) {
-              _task->_signals[j + 1] = _task->_signals[j];
-              j--;
-            }
-            _task->_signals[j + 1] = tmp_se;
-          }
-
-          // Column positions (fixed so everything aligns)
-          const int col_id   = 8;   // hex ID
-          const int col_rx   = 22;  // RX arrow + bars (matches status bar order)
-          const int col_tx   = 38;  // TX arrow + bars
-          const int col_cnt  = 55;  // packet counts (rx/tx — matches bar order)
-          const int col_age  = 90;  // age
-
-          int visible = 4;
-          int scroll_top = 0;
-          if (_sig_sel >= visible) scroll_top = _sig_sel - visible + 1;
-          if (scroll_top > _task->_signal_count - visible) scroll_top = _task->_signal_count - visible;
-          if (scroll_top < 0) scroll_top = 0;
-
-          int y = TOP_BAR_H + 10;
-          for (int v = scroll_top; v < scroll_top + visible && v < _task->_signal_count; v++, y += 10) {
-            DigitainoUI::SignalEntry& se = _task->_signals[v];
-            bool sel = (v == _sig_sel);
-
-            // Selector
-            if (sel) {
-              display.setColor(UIColor::title_txt);
-              display.setCursor(0, y);
-              display.print(">");
-            } else if (_task->isWatchedSignal(se)) {
-              // Watched marker: small dot in the selector column
-              display.setColor(UIColor::primary_txt);
-              display.fillRect(2, y + 3, 2, 2);
-            }
-
-            // Hex ID
-            display.setColor(sel ? UIColor::title_txt : UIColor::secondary_txt);
-            snprintf(tmp, sizeof(tmp), "%02X", se.id);
-            display.setCursor(col_id, y);
-            display.print(tmp);
-
-            // RX bars: down-arrow + 4 bars (drawn first, matching status bar order)
-            int bars_y = y + 1;
-            int bx = col_rx;
-            display.setColor(UIColor::primary_txt);
-            // Down arrow ▼
-            display.fillRect(bx, bars_y, 3, 1);
-            display.fillRect(bx + 1, bars_y + 1, 1, 1);
-            bx += 4;
-            if (se.has_rx) {
-              int rx_bars = snrToBars(se.rx_snr_x4);
-              for (int b = 0; b < 4; b++) {
-                int bh = 2 + b * 2;
-                int bx2 = bx + b * 3;
-                int by2 = bars_y + (8 - bh);
-                if (b < rx_bars) {
-                  display.setColor(UIColor::primary_txt);
-                  display.fillRect(bx2, by2, 2, bh);
-                } else {
-                  display.setColor(UIColor::primary_txt);
-                  display.fillRect(bx2, bars_y + 7, 2, 1);
-                }
-              }
-            } else {
-              display.setColor(UIColor::secondary_txt);
-              display.setCursor(bx + 2, y);
-              display.print("?");
-            }
-
-            // TX bars: up-arrow + 4 bars / X / ?
-            bx = col_tx;
-            display.setColor(UIColor::primary_txt);
-            // Up arrow ▲
-            display.fillRect(bx + 1, bars_y, 1, 1);
-            display.fillRect(bx, bars_y + 1, 3, 1);
-            bx += 4;
-            if (se.has_tx) {
-              int tx_bars = snrToBars(se.tx_snr_x4);
-              for (int b = 0; b < 4; b++) {
-                int bh = 2 + b * 2;
-                int bx2 = bx + b * 3;
-                int by2 = bars_y + (8 - bh);
-                if (b < tx_bars) {
-                  display.setColor(UIColor::primary_txt);
-                  display.fillRect(bx2, by2, 2, bh);
-                } else {
-                  display.setColor(UIColor::primary_txt);
-                  display.fillRect(bx2, bars_y + 7, 2, 1);
-                }
-              }
-            } else if (se.tx_failed) {
-              display.setColor(UIColor::warning_txt);
-              display.setCursor(bx + 2, y);
-              display.print("X");
-            } else {
-              bool pinging = _task->_auto_ping_pending && _task->_auto_ping_current_id == se.id;
-              if (!pinging || (millis() / 300) % 2) {
-                display.setColor(pinging ? UIColor::title_txt : UIColor::secondary_txt);
-                display.setCursor(bx + 2, y);
-                display.print("?");
-              }
-            }
-
-            // Packet counts (rx/tx — matches bar order), clamped to the age column
-            display.setColor(sel ? UIColor::title_txt : UIColor::secondary_txt);
-            snprintf(tmp, sizeof(tmp), "%u/%u", se.rx_count, se.tx_count);
-            display.drawTextEllipsized(col_cnt, y, col_age - col_cnt - 2, tmp);
-
-            // Age
-            {
-              unsigned long age_s = (millis() - se.last_heard) / 1000;
-              if (age_s < 60) snprintf(tmp, sizeof(tmp), "%lus", age_s);
-              else if (age_s < 3600) snprintf(tmp, sizeof(tmp), "%lum", age_s / 60);
-              else snprintf(tmp, sizeof(tmp), "%luh", age_s / 3600);
-            }
-            display.setColor(sel ? UIColor::title_txt : UIColor::secondary_txt);
-            display.setCursor(col_age, y);
-            display.print(tmp);
-          }
-        }
-      }
-    } else if (_page == HomePage::RADIO) {
+    if (_page == HomePage::RADIO) {
       display.setColor(UIColor::primary_txt);
       display.setTextSize(1);
       // freq / sf
@@ -3383,8 +2118,6 @@ public:
       }
       if (_radio_edit_mode) _needs_fast_refresh = true;  // animate TX-power blink
     }
-    // Fast refresh for flashing ping indicator on Signals page
-    if (_page == HomePage::SIGNALS && _task->_auto_ping_pending) return 300;
     if (_needs_fast_refresh) return 1000;  // update live timers every second
     return 5000;   // next render after 5000 ms
   }
@@ -3396,662 +2129,10 @@ public:
   }
 
   bool handlePageKey(char c) {
-    if (dropStaleCard()) return true;   // the key was meant for the card
 #if MESHWX_WEATHER
     if (_page == HomePage::WEATHER) return handleWeatherKey(c);
 #endif
 
-    if (_page == HomePage::TRACE) {
-      if (_ct_gps_pending || _ct_gps_done || _ct_gps_no_fix) {
-        if (c == KEY_CANCEL) {
-          _ct_gps_pending = false;
-          _ct_gps_done = false;
-          _ct_gps_no_fix = false;
-          _ct_detail_scroll = 0;
-          reselectContact(_ct_target_name);
-          _ct_action = true;
-          return true;
-        }
-        if (c == KEY_ENTER && _ct_gps_done) {
-          // Navigate to this contact's location
-          ContactCache* cc = findCache(_ct_path_key);
-          if (cc && cc->has_gps) {
-            _nav_wp_lat = cc->gps_lat;
-            _nav_wp_lon = cc->gps_lon;
-            strncpy(_nav_wp_name, _ct_target_name, sizeof(_nav_wp_name) - 1);
-            _nav_wp_name[sizeof(_nav_wp_name) - 1] = '\0';
-            _nav_has_waypoint = true;
-            _ct_gps_pending = false;
-            _ct_gps_done = false;
-            _ct_gps_no_fix = false;
-            _page = HomePage::NAV;
-          }
-          return true;
-        }
-        if (_ct_gps_done) {
-          if (c == KEY_UP && _ct_detail_scroll > 0) { _ct_detail_scroll--; return true; }
-          if (c == KEY_DOWN && _ct_detail_scroll < 3) { _ct_detail_scroll++; return true; }
-        }
-        return true;
-      }
-      if (_ct_ping_pending || _ct_ping_done) {
-        if (c == KEY_CANCEL || c == KEY_ENTER) {
-          _ct_ping_pending = false;
-          _ct_ping_done = false;
-          _ct_detail_scroll = 0;
-          reselectContact(_ct_target_name);
-          _ct_action = true;  // return to contact card
-          return true;
-        }
-        if (_ct_ping_done) {
-          if (c == KEY_UP && _ct_detail_scroll > 0) { _ct_detail_scroll--; return true; }
-          if (c == KEY_DOWN && _ct_detail_scroll < 3) { _ct_detail_scroll++; return true; }
-        }
-        return true;
-      }
-      if (_ct_status_pending || _ct_status_done) {
-        if (c == KEY_CANCEL || c == KEY_ENTER) {
-          _ct_status_pending = false;
-          _ct_status_done = false;
-          _ct_detail_scroll = 0;
-          reselectContact(_ct_target_name);
-          _ct_action = true;  // return to contact card
-          return true;
-        }
-        if (_ct_status_done) {
-          if (c == KEY_UP && _ct_detail_scroll > 0) { _ct_detail_scroll--; return true; }
-          if (c == KEY_DOWN && _ct_detail_scroll < 3) { _ct_detail_scroll++; return true; }
-        }
-        return true;
-      }
-      if (_ct_telem_pending || _ct_telem_done) {
-        if (c == KEY_CANCEL || c == KEY_ENTER) {
-          _ct_telem_pending = false;
-          _ct_telem_done = false;
-          _ct_detail_scroll = 0;
-          reselectContact(_ct_target_name);
-          _ct_action = true;  // return to contact card
-          return true;
-        }
-        if (_ct_telem_done) {
-          if (c == KEY_UP && _ct_detail_scroll > 0) { _ct_detail_scroll--; return true; }
-          if (c == KEY_DOWN && _ct_detail_scroll < 3) { _ct_detail_scroll++; return true; }
-        }
-        return true;
-      }
-      if (_ct_path_pending) {
-        if (c == KEY_CANCEL || c == KEY_ENTER) {
-          _ct_path_pending = false;
-          _ct_path_found = false;
-          _ct_detail_scroll = 0;
-          reselectContact(_ct_target_name);
-          _ct_action = true;  // return to contact card
-          return true;
-        }
-        if (_ct_path_found) {
-          if (c == KEY_UP && _ct_detail_scroll > 0) { _ct_detail_scroll--; return true; }
-          if (c == KEY_DOWN && _ct_detail_scroll < 3) { _ct_detail_scroll++; return true; }
-        }
-        return true;
-      }
-      if (_ct_action) {
-        // Action/detail menu
-        if (c == KEY_CANCEL) {
-          _ct_action = false;
-          _ct_detail_scroll = 0;
-          return true;
-        }
-        if (c == KEY_UP) {
-          if (_ct_action_sel > 0) {
-            _ct_action_sel--;
-            if (_ct_action_sel < _ct_detail_scroll) _ct_detail_scroll = _ct_action_sel;
-          } else if (_ct_detail_scroll > 0) {
-            _ct_detail_scroll--;
-          }
-          return true;
-        }
-        if (c == KEY_DOWN) {
-          if (_ct_action_sel < _ct_action_count - 1) {
-            _ct_action_sel++;
-            if (_ct_action_sel >= _ct_detail_scroll + 4) _ct_detail_scroll = _ct_action_sel - 3;
-          } else {
-            // Scroll down into info lines
-            ContactInfo ci;
-            if (getContactByKey(_ct_action_key, ci)) {
-              ContactCache* cc = findCache(ci.id.pub_key);
-              int total = _ct_action_count + 1; // +1 for "last heard"
-              if (cc && cc->has_path_info) total += 2;
-              if (cc && cc->has_telem) total += 1;
-              if (cc && cc->has_status) total += 2;
-              if (_ct_detail_scroll + 4 < total) _ct_detail_scroll++;
-            }
-          }
-          return true;
-        }
-        if (c == KEY_ENTER) {
-          ContactInfo ci;
-          if (getContactByKey(_ct_action_key, ci)) {
-            // Determine which action was selected
-            const char* actions[8];
-            uint8_t act_count = 0;
-            if (ci.type == ADV_TYPE_CHAT) {
-              actions[act_count++] = "Send DM";
-              actions[act_count++] = "Find Path";
-              actions[act_count++] = "Telemetry";
-#if ENV_INCLUDE_GPS == 1
-              actions[act_count++] = "Send GPS";
-              actions[act_count++] = "Req Location";
-#endif
-            } else if (ci.type == ADV_TYPE_REPEATER) {
-              actions[act_count++] = "Ping";
-              actions[act_count++] = "Find Path";
-              actions[act_count++] = "Telemetry";
-              actions[act_count++] = "Status";
-            } else {
-              actions[act_count++] = "Find Path";
-              actions[act_count++] = "Telemetry";
-            }
-#if ENV_INCLUDE_GPS == 1
-            {
-              ContactCache* ncc = findCache(ci.id.pub_key);
-              bool has_advert_gps = (ci.gps_lat != 0 || ci.gps_lon != 0);
-              bool has_cached_gps = (ncc && ncc->has_gps);
-              if (has_advert_gps || has_cached_gps) {
-                actions[act_count++] = "Navigate";
-              }
-            }
-#endif
-            if (_ct_action_sel >= act_count) return true;   // the list got shorter since it was drawn
-            const char* chosen = actions[_ct_action_sel];
-            if (strcmp(chosen, "Ping") == 0) {
-              uint32_t est_timeout;
-              int result = the_mesh.sendPing(ci, est_timeout);
-              if (result != MSG_SEND_FAILED) {
-                _ct_action = false;
-                _ct_ping_pending = true;
-                _ct_ping_done = false;
-                _ct_detail_scroll = 0;
-                _ct_ping_timeout = millis() + est_timeout + 2000;
-                strncpy(_ct_target_name, ci.name, sizeof(_ct_target_name));
-                _ct_target_name[sizeof(_ct_target_name) - 1] = '\0';
-                memcpy(_ct_path_key, ci.id.pub_key, PUB_KEY_SIZE);
-              } else {
-                _task->showAlert("Send failed", 800);
-              }
-            } else if (strcmp(chosen, "Send DM") == 0) {
-              _task->replyTo(ci);
-            } else if (strcmp(chosen, "Find Path") == 0) {
-              uint32_t est_timeout;
-              int result = the_mesh.sendPathFind(ci, est_timeout);
-              if (result != MSG_SEND_FAILED) {
-                _ct_action = false;
-                startPathWait(ci, est_timeout);
-              } else {
-                _task->showAlert("Send failed", 800);
-              }
-            } else if (strcmp(chosen, "Telemetry") == 0) {
-              uint32_t est_timeout;
-              int result = the_mesh.sendTelemetryReq(ci, est_timeout);
-              if (result != MSG_SEND_FAILED) {
-                _ct_action = false;
-                _ct_telem_pending = true;
-                _ct_telem_done = false;
-                _ct_detail_scroll = 0;
-                _ct_telem_timeout = millis() + est_timeout + 2000;
-                strncpy(_ct_target_name, ci.name, sizeof(_ct_target_name));
-                _ct_target_name[sizeof(_ct_target_name) - 1] = '\0';
-                memcpy(_ct_path_key, ci.id.pub_key, PUB_KEY_SIZE);
-              } else {
-                _task->showAlert("Send failed", 800);
-              }
-            } else if (strcmp(chosen, "Status") == 0) {
-              uint32_t est_timeout;
-              int result = the_mesh.sendStatusReq(ci, est_timeout);
-              if (result != MSG_SEND_FAILED) {
-                _ct_action = false;
-                _ct_status_pending = true;
-                _ct_status_done = false;
-                _ct_detail_scroll = 0;
-                _ct_status_timeout = millis() + est_timeout + 2000;
-                strncpy(_ct_target_name, ci.name, sizeof(_ct_target_name));
-                _ct_target_name[sizeof(_ct_target_name) - 1] = '\0';
-                memcpy(_ct_path_key, ci.id.pub_key, PUB_KEY_SIZE);
-              } else {
-                _task->showAlert("Send failed", 800);
-              }
-#if ENV_INCLUDE_GPS == 1
-            } else if (strcmp(chosen, "Send GPS") == 0) {
-              _task->askLocation(ci);
-            } else if (strcmp(chosen, "Req Location") == 0) {
-              uint32_t est_timeout;
-              int result = the_mesh.sendTelemetryReq(ci, est_timeout);
-              if (result != MSG_SEND_FAILED) {
-                _ct_action = false;
-                _ct_gps_pending = true;
-                _ct_gps_done = false;
-                _ct_gps_no_fix = false;
-                _ct_detail_scroll = 0;
-                _ct_gps_timeout = millis() + est_timeout + 2000;
-                strncpy(_ct_target_name, ci.name, sizeof(_ct_target_name));
-                _ct_target_name[sizeof(_ct_target_name) - 1] = '\0';
-                memcpy(_ct_path_key, ci.id.pub_key, PUB_KEY_SIZE);
-              } else {
-                _task->showAlert("Send failed", 800);
-              }
-            } else if (strcmp(chosen, "Navigate") == 0) {
-              // Copy GPS coords to waypoint state
-              ContactCache* ncc = findCache(ci.id.pub_key);
-              bool has_cached_gps = (ncc && ncc->has_gps);
-              if (has_cached_gps) {
-                _nav_wp_lat = ncc->gps_lat;
-                _nav_wp_lon = ncc->gps_lon;
-              } else {
-                // From advert (microdegrees to decimal degrees)
-                _nav_wp_lat = ci.gps_lat / 1000000.0f;
-                _nav_wp_lon = ci.gps_lon / 1000000.0f;
-              }
-              strncpy(_nav_wp_name, ci.name, sizeof(_nav_wp_name) - 1);
-              _nav_wp_name[sizeof(_nav_wp_name) - 1] = '\0';
-              _nav_has_waypoint = true;
-              _ct_action = false;
-              _page = HomePage::NAV;
-#endif
-            }
-          }
-          return true;
-        }
-        return true;
-      }
-      // Back out of contact list
-      if (c == KEY_CANCEL) {
-        _page_active = false;
-        return true;
-      }
-      // Contact filter: LEFT/RIGHT cycles filter
-      if (c == KEY_LEFT) {
-        _ct_filter = (_ct_filter + 2) % 3;
-        _ct_sel = 0;
-        rebuildContactsSorted();
-        return true;
-      }
-      if (c == KEY_RIGHT) {
-        _ct_filter = (_ct_filter + 1) % 3;
-        _ct_sel = 0;
-        rebuildContactsSorted();
-        return true;
-      }
-      // Contact list
-      if (_ct_count > 0) {
-        if (c == KEY_UP) {
-          if (_ct_sel > 0) _ct_sel--;
-          return true;
-        }
-        if (c == KEY_DOWN) {
-          if (_ct_sel < _ct_count - 1) _ct_sel++;
-          return true;
-        }
-        if (c == KEY_ENTER) {
-          ContactInfo ci;
-          if (the_mesh.getSavedContact(_ct_sorted[_ct_sel], ci)) {
-            memcpy(_ct_action_key, ci.id.pub_key, PUB_KEY_SIZE);
-            _ct_action = true;
-            _ct_action_sel = 0;
-            _ct_detail_scroll = 0;
-          }
-          return true;
-        }
-      }
-      return false;
-    }
-    if (_page == HomePage::NEARBY) {
-      if (_scan_action) {
-        if (c == KEY_CANCEL) {
-          _scan_action = false;
-          _scan_detail_scroll = 0;
-          return true;
-        }
-        if (c == KEY_UP) {
-          if (_scan_action_sel > 0) {
-            _scan_action_sel--;
-            if (_scan_action_sel < _scan_detail_scroll) _scan_detail_scroll = _scan_action_sel;
-          } else if (_scan_detail_scroll > 0) {
-            _scan_detail_scroll--;
-          }
-          return true;
-        }
-        if (c == KEY_DOWN) {
-          if (_scan_action_sel < _scan_action_count - 1) {
-            _scan_action_sel++;
-            if (_scan_action_sel >= _scan_detail_scroll + 4) _scan_detail_scroll = _scan_action_sel - 3;
-          } else {
-            // Scroll into info lines
-            ScanResult& sr = _scan_results[_scan_sel];
-            int total = _scan_action_count + 4; // 4 info lines always present
-            if (sr.in_contacts) {
-              ContactCache* cc = findCache(sr.pub_key);
-              if (cc && cc->has_path_info) total += 1;
-              if (cc && cc->has_telem) total += 1;
-              if (cc && cc->has_status) total += 1;
-            }
-            if (_scan_detail_scroll + 4 < total) _scan_detail_scroll++;
-          }
-          return true;
-        }
-        if (c == KEY_ENTER && _scan_action_count > 0) {
-          ScanResult& sr = _scan_results[_scan_sel];
-          ContactInfo ci;
-          if (sr.in_contacts && getContactByKey(sr.pub_key, ci)) {
-            const char* actions[6];
-            uint8_t act_count = 0;
-            if (sr.node_type == ADV_TYPE_REPEATER) {
-              actions[act_count++] = "Ping";
-            }
-            actions[act_count++] = "Find Path";
-            actions[act_count++] = "Telemetry";
-            if (sr.node_type == ADV_TYPE_REPEATER) {
-              actions[act_count++] = "Status";
-            }
-#if ENV_INCLUDE_GPS == 1
-            {
-              ContactCache* ncc = findCache(ci.id.pub_key);
-              bool has_gps = (ci.gps_lat != 0 || ci.gps_lon != 0) || (ncc && ncc->has_gps);
-              if (has_gps) {
-                actions[act_count++] = "Navigate";
-              }
-            }
-#endif
-            if (_scan_action_sel >= act_count) return true;   // the list got shorter since it was drawn
-            const char* chosen = actions[_scan_action_sel];
-            if (strcmp(chosen, "Ping") == 0) {
-              uint32_t est_timeout;
-              int result = the_mesh.sendPing(ci, est_timeout);
-              if (result != MSG_SEND_FAILED) {
-                _scan_action = false;
-                _ct_ping_pending = true;
-                _ct_ping_done = false;
-                _ct_detail_scroll = 0;
-                _ct_ping_timeout = millis() + est_timeout + 2000;
-                strncpy(_ct_target_name, ci.name, sizeof(_ct_target_name));
-                _ct_target_name[sizeof(_ct_target_name) - 1] = '\0';
-                memcpy(_ct_path_key, ci.id.pub_key, PUB_KEY_SIZE);
-              } else {
-                _task->showAlert("Send failed", 800);
-              }
-            } else if (strcmp(chosen, "Find Path") == 0) {
-              uint32_t est_timeout;
-              int result = the_mesh.sendPathFind(ci, est_timeout);
-              if (result != MSG_SEND_FAILED) {
-                _scan_action = false;
-                _ct_path_pending = true;
-                _ct_path_found = false;
-                _ct_detail_scroll = 0;
-                _ct_path_timeout = millis() + est_timeout + 2000;
-                strncpy(_ct_target_name, ci.name, sizeof(_ct_target_name));
-                _ct_target_name[sizeof(_ct_target_name) - 1] = '\0';
-                memcpy(_ct_path_key, ci.id.pub_key, PUB_KEY_SIZE);
-              } else {
-                _task->showAlert("Send failed", 800);
-              }
-            } else if (strcmp(chosen, "Telemetry") == 0) {
-              uint32_t est_timeout;
-              int result = the_mesh.sendTelemetryReq(ci, est_timeout);
-              if (result != MSG_SEND_FAILED) {
-                _scan_action = false;
-                _ct_telem_pending = true;
-                _ct_telem_done = false;
-                _ct_detail_scroll = 0;
-                _ct_telem_timeout = millis() + est_timeout + 2000;
-                strncpy(_ct_target_name, ci.name, sizeof(_ct_target_name));
-                _ct_target_name[sizeof(_ct_target_name) - 1] = '\0';
-                memcpy(_ct_path_key, ci.id.pub_key, PUB_KEY_SIZE);
-              } else {
-                _task->showAlert("Send failed", 800);
-              }
-            } else if (strcmp(chosen, "Status") == 0) {
-              uint32_t est_timeout;
-              int result = the_mesh.sendStatusReq(ci, est_timeout);
-              if (result != MSG_SEND_FAILED) {
-                _scan_action = false;
-                _ct_status_pending = true;
-                _ct_status_done = false;
-                _ct_detail_scroll = 0;
-                _ct_status_timeout = millis() + est_timeout + 2000;
-                strncpy(_ct_target_name, ci.name, sizeof(_ct_target_name));
-                _ct_target_name[sizeof(_ct_target_name) - 1] = '\0';
-                memcpy(_ct_path_key, ci.id.pub_key, PUB_KEY_SIZE);
-              } else {
-                _task->showAlert("Send failed", 800);
-              }
-#if ENV_INCLUDE_GPS == 1
-            } else if (strcmp(chosen, "Navigate") == 0) {
-              ContactCache* ncc = findCache(ci.id.pub_key);
-              bool has_cached_gps = (ncc && ncc->has_gps);
-              if (has_cached_gps) {
-                _nav_wp_lat = ncc->gps_lat;
-                _nav_wp_lon = ncc->gps_lon;
-              } else {
-                _nav_wp_lat = ci.gps_lat / 1000000.0f;
-                _nav_wp_lon = ci.gps_lon / 1000000.0f;
-              }
-              strncpy(_nav_wp_name, ci.name, sizeof(_nav_wp_name) - 1);
-              _nav_wp_name[sizeof(_nav_wp_name) - 1] = '\0';
-              _nav_has_waypoint = true;
-              _scan_action = false;
-              _page = HomePage::NAV;
-#endif
-            }
-          }
-          return true;
-        }
-        return true;
-      }
-      // Handle pending sub-states (path/telem/status results)
-      if (_ct_gps_pending || _ct_gps_done || _ct_gps_no_fix) {
-        if (c == KEY_CANCEL) {
-          _ct_gps_pending = false; _ct_gps_done = false; _ct_gps_no_fix = false;
-          _ct_detail_scroll = 0;
-          _scan_action = true;
-          return true;
-        }
-#if ENV_INCLUDE_GPS == 1
-        if (c == KEY_ENTER && _ct_gps_done) {
-          ContactCache* cc = findCache(_ct_path_key);
-          if (cc && cc->has_gps) {
-            _nav_wp_lat = cc->gps_lat; _nav_wp_lon = cc->gps_lon;
-            strncpy(_nav_wp_name, _ct_target_name, sizeof(_nav_wp_name) - 1);
-            _nav_wp_name[sizeof(_nav_wp_name) - 1] = '\0';
-            _nav_has_waypoint = true;
-            _ct_gps_pending = false; _ct_gps_done = false; _ct_gps_no_fix = false;
-            _page = HomePage::NAV;
-          }
-          return true;
-        }
-#endif
-        if (_ct_gps_done) {
-          if (c == KEY_UP && _ct_detail_scroll > 0) { _ct_detail_scroll--; return true; }
-          if (c == KEY_DOWN && _ct_detail_scroll < 3) { _ct_detail_scroll++; return true; }
-        }
-        return true;
-      }
-      if (_ct_ping_pending || _ct_ping_done) {
-        if (c == KEY_CANCEL || c == KEY_ENTER) {
-          _ct_ping_pending = false; _ct_ping_done = false;
-          _ct_detail_scroll = 0;
-          _scan_action = true;
-          return true;
-        }
-        if (_ct_ping_done) {
-          if (c == KEY_UP && _ct_detail_scroll > 0) { _ct_detail_scroll--; return true; }
-          if (c == KEY_DOWN && _ct_detail_scroll < 3) { _ct_detail_scroll++; return true; }
-        }
-        return true;
-      }
-      if (_ct_status_pending || _ct_status_done) {
-        if (c == KEY_CANCEL || c == KEY_ENTER) {
-          _ct_status_pending = false; _ct_status_done = false;
-          _ct_detail_scroll = 0;
-          _scan_action = true;
-          return true;
-        }
-        if (_ct_status_done) {
-          if (c == KEY_UP && _ct_detail_scroll > 0) { _ct_detail_scroll--; return true; }
-          if (c == KEY_DOWN && _ct_detail_scroll < 3) { _ct_detail_scroll++; return true; }
-        }
-        return true;
-      }
-      if (_ct_telem_pending || _ct_telem_done) {
-        if (c == KEY_CANCEL || c == KEY_ENTER) {
-          _ct_telem_pending = false; _ct_telem_done = false;
-          _ct_detail_scroll = 0;
-          _scan_action = true;
-          return true;
-        }
-        if (_ct_telem_done) {
-          if (c == KEY_UP && _ct_detail_scroll > 0) { _ct_detail_scroll--; return true; }
-          if (c == KEY_DOWN && _ct_detail_scroll < 3) { _ct_detail_scroll++; return true; }
-        }
-        return true;
-      }
-      if (_ct_path_pending) {
-        if (c == KEY_CANCEL || c == KEY_ENTER) {
-          _ct_path_pending = false; _ct_path_found = false;
-          _ct_detail_scroll = 0;
-          _scan_action = true;
-          return true;
-        }
-        if (_ct_path_found) {
-          if (c == KEY_UP && _ct_detail_scroll > 0) { _ct_detail_scroll--; return true; }
-          if (c == KEY_DOWN && _ct_detail_scroll < 3) { _ct_detail_scroll++; return true; }
-        }
-        return true;
-      }
-      // Result list
-      if (c == KEY_CANCEL) {
-        _page_active = false;
-        return true;
-      }
-      // RIGHT or ENTER (when empty): start/restart scan
-      if (c == KEY_RIGHT || (c == KEY_ENTER && _scan_count == 0)) {
-        _scan_tag = random(1, 0x7FFFFFFF);
-        the_mesh.startDiscoveryScan(_scan_tag);
-        _scan_active = true;
-        _scan_timeout = millis() + 8000;
-        _scan_count = 0;
-        memset(_scan_results, 0, sizeof(_scan_results));
-        _scan_sel = 0;
-        return true;
-      }
-      // ENTER on a result: open action menu
-      if (c == KEY_ENTER && _scan_count > 0) {
-        ScanResult& sr = _scan_results[_scan_sel];
-        if (sr.valid && sr.in_contacts) {
-          _scan_action = true;
-          _scan_action_sel = 0;
-          _scan_detail_scroll = 0;
-        } else {
-          _task->showAlert("Not in contacts", 1000);
-        }
-        return true;
-      }
-      if (c == KEY_UP && _scan_count > 0) {
-        if (_scan_sel > 0) _scan_sel--;
-        return true;
-      }
-      if (c == KEY_DOWN && _scan_count > 0) {
-        if (_scan_sel < _scan_count - 1) _scan_sel++;
-        return true;
-      }
-      return false;
-    }
-    if (_page == HomePage::SIGNALS) {
-      if (_sig_action) {
-        if (c == KEY_CANCEL) {
-          _sig_action = false;
-          return true;
-        }
-        if (c == KEY_UP) {
-          if (_sig_detail_scroll > 0) _sig_detail_scroll--;
-          else if (_sig_action_sel > 0) _sig_action_sel--;
-          return true;
-        }
-        if (c == KEY_DOWN) {
-          if (_sig_action_sel < 2) _sig_action_sel++;
-          else if (_sig_detail_scroll < 4) _sig_detail_scroll++;
-          return true;
-        }
-        if (c == KEY_ENTER) {
-          if (_sig_action_sel == 0) {
-            // Ping
-            if (_task->_auto_ping_queue_count == 0 && !_task->_auto_ping_pending && !_task->_probe_active) {
-              DigitainoUI::SignalEntry& se = _task->_signals[_sig_sel];
-              se.tx_failed = false;
-              se.fail_count = 0;
-              se.has_tx = false;
-              _task->_auto_ping_queue[0] = se.id;
-              _task->_manual_ping_id = se.id;
-              _task->_auto_ping_queue_count = 1;
-              _task->_auto_ping_next = 0;
-              _task->_auto_ping_next_time = millis() + 500;
-              _task->showAlert("Ping queued", 800);
-            } else {
-              _task->showAlert("Ping busy", 800);
-            }
-            _sig_action = false;
-          } else if (_sig_action_sel == 1) {
-            // Delete
-            if (_sig_sel < _task->_signal_count) {
-              for (uint8_t i = _sig_sel; i + 1 < _task->_signal_count; i++) {
-                _task->_signals[i] = _task->_signals[i + 1];
-              }
-              _task->_signal_count--;
-              if (_task->_signal_cycle > 0) _task->_signal_cycle--;
-            }
-            if (_sig_sel > 0 && _sig_sel >= _task->_signal_count) _sig_sel = _task->_signal_count - 1;
-            _sig_action = false;
-          } else if (_sig_action_sel == 2) {
-            // Watch/Unwatch: alert when this repeater's TX fails or it goes silent
-            DigitainoUI::SignalEntry& se = _task->_signals[_sig_sel];
-            if (_task->isWatchedSignal(se)) {
-              _task->setWatchedSignal(se, false);
-              _task->showAlert("Watch off", 800);
-            } else if (_task->setWatchedSignal(se, true)) {
-              _task->showAlert("Watching", 800);
-            } else {
-              // needs a confirmed multi-byte identity first (ambiguous 1-byte id)
-              _task->showAlert("Ping it first", 1000);
-            }
-            _sig_action = false;
-          }
-          return true;
-        }
-        return true;
-      }
-      // Signal list
-      if (c == KEY_CANCEL) {
-        _page_active = false;
-        return true;
-      }
-      if (c == KEY_ENTER && _task->_signal_count == 0) {
-        _task->startSignalProbe(true);
-        return true;
-      }
-      if (c == KEY_ENTER && _task->_signal_count > 0) {
-        _sig_action = true;
-        _sig_action_id = _task->_signals[_sig_sel].id;
-        _sig_action_sel = 0;
-        _sig_detail_scroll = 0;
-        return true;
-      }
-      if (c == KEY_UP && _task->_signal_count > 0) {
-        if (_sig_sel > 0) _sig_sel--;
-        return true;
-      }
-      if (c == KEY_DOWN && _task->_signal_count > 0) {
-        if (_sig_sel < _task->_signal_count - 1) _sig_sel++;
-        return true;
-      }
-      return false;
-    }
 #if ENV_INCLUDE_GPS == 1
     if (c == KEY_ENTER && _page == HomePage::GPS) {
       if (_node_prefs->ui_gps_action == 1) _task->triggerGPS(); else _task->toggleGPS();
@@ -4314,7 +2395,7 @@ class DashboardScreen : public UIScreen {
       if (_task->_last_rx_time > 0 && millis() - _task->_last_rx_time < prune_ms) {
         DashRepeater& r = m.repeaters[m.repeater_count++];
         r.id = _task->_last_rx_id;
-        r.rx_bars = HomeScreen::snrToBars(_task->_last_rx_snr_x4);
+        r.rx_bars = uikit::snrToBars(_task->_last_rx_snr_x4);
         r.tx_state = DASH_TX_PENDING;
         r.age_s = (millis() - _task->_last_rx_time) / 1000;
       }
@@ -4322,18 +2403,14 @@ class DashboardScreen : public UIScreen {
     }
 
     uint8_t order[SIGNAL_MAX];   // best first
-    for (int i = 0; i < _task->_signal_count; i++) {
-      int j = i;
-      for (; j > 0 && _task->signalRanksAbove(_task->_signals[i], _task->_signals[order[j - 1]]); j--) order[j] = order[j - 1];
-      order[j] = i;
-    }
+    _task->sortSignals(order);
     for (int i = 0; i < _task->_signal_count && i < DASH_MAX_REPEATERS; i++) {
       const DigitainoUI::SignalEntry& e = _task->_signals[order[i]];
       DashRepeater& r = m.repeaters[m.repeater_count++];
       r.id = e.id;
-      r.rx_bars = e.has_rx ? HomeScreen::snrToBars(e.rx_snr_x4) : -1;
+      r.rx_bars = e.has_rx ? uikit::snrToBars(e.rx_snr_x4) : -1;
       r.tx_state = e.has_tx ? DASH_TX_KNOWN : e.tx_failed ? DASH_TX_FAILED : DASH_TX_PENDING;
-      if (e.has_tx) r.tx_bars = HomeScreen::snrToBars(e.tx_snr_x4);
+      if (e.has_tx) r.tx_bars = uikit::snrToBars(e.tx_snr_x4);
       r.age_s = (millis() - e.last_heard) / 1000;
     }
   }
@@ -4402,12 +2479,15 @@ public:
         _task->openMessages(this);
         return true;
       }
-      if (_focus == DASH_SIGNALS) page = HomeScreen::SIGNALS;
+      if (_focus == DASH_SIGNALS) {
+        _task->openNodes(NodesScreen::V_SIGNALS, this);
+        return true;
+      }
 #if ENV_INCLUDE_GPS == 1
-      else if (_focus == DASH_POSITION) page = HomeScreen::GPS;
+      if (_focus == DASH_POSITION) page = HomeScreen::GPS;
 #endif
 #if MESHWX_WEATHER
-      else if (_focus == DASH_WEATHER) page = HomeScreen::WEATHER;
+      if (_focus == DASH_WEATHER) page = HomeScreen::WEATHER;
 #endif
       _task->openPage(page, this);
     } else {
@@ -4455,10 +2535,10 @@ class MenuScreen : public UIScreen {
   void perform(MenuAction action) {
     switch (action) {
       case ACT_MESSAGES:  _task->openMessages(this); return;
-      case ACT_CONTACTS:  _task->openPage(HomeScreen::TRACE, this); return;
-      case ACT_SIGNALS:   _task->openPage(HomeScreen::SIGNALS, this); return;
-      case ACT_NEARBY:    _task->openPage(HomeScreen::NEARBY, this); return;
-      case ACT_RECENT:    _task->openPage(HomeScreen::RECENT, this); return;
+      case ACT_CONTACTS:  _task->openNodes(NodesScreen::V_CONTACTS, this); return;
+      case ACT_SIGNALS:   _task->openNodes(NodesScreen::V_SIGNALS, this); return;
+      case ACT_NEARBY:    _task->openNodes(NodesScreen::V_NEARBY, this); return;
+      case ACT_RECENT:    _task->openNodes(NodesScreen::V_RECENT, this); return;
 #if MESHWX_WEATHER
       case ACT_WEATHER:   _task->openPage(HomeScreen::WEATHER, this); return;
 #endif
@@ -4608,6 +2688,7 @@ void UITask::begin(DisplayDriver* display, SensorManager* sensors, NodePrefs* no
   splash = new SplashScreen(this);
   home = new HomeScreen(this, &rtc_clock, sensors, node_prefs);
   messages = new MessagesScreen(this, display);
+  nodes = new NodesScreen(this);
   dashboard = new DashboardScreen(this, (HomeScreen*)home);
   menu = new MenuScreen(this, (HomeScreen*)home);
   _page_return = dashboard;
@@ -4621,16 +2702,32 @@ void UITask::showAlert(const char* text, int duration_millis) {
 
 // Toggle the repeater watch for a signal entry. Watching needs a confirmed multi-byte
 // identity (>= 3 hash bytes, or a 1-byte prefix that's unique in the contacts DB) —
-// we never watch a guess. Returns false if the identity is too ambiguous to watch.
+// we never watch a guess. Returns false if the identity is too ambiguous to watch, or if
+// there is nothing to unwatch.
 bool UITask::setWatchedSignal(const SignalEntry& se, bool on) {
   const uint8_t* h = (se.id_len >= 1) ? se.id_hash : &se.id;
   uint8_t hl = (se.id_len >= 1) ? se.id_len : 1;
-  ContactInfo ci;
-  if (hl < 3) {
-    if (the_mesh.lookupUniqueContact(h, hl, ci) == 1) { h = ci.id.pub_key; hl = 3; }
-    else if (on) return false;   // ambiguous/unknown — refuse
+  if (on) {
+    ContactInfo ci;
+    if (hl < 3) {
+      if (the_mesh.lookupUniqueContact(h, hl, ci) != 1) return false;   // ambiguous/unknown — refuse
+      h = ci.id.pub_key;
+      hl = 3;
+    }
+    rememberRepeaterHash(h, hl);
+    return setKnownWatched(h, hl, true);
   }
-  if (on) rememberRepeaterHash(h, hl);
+  // As isWatchedSignal() finds it, so that whatever is shown as watched can be unwatched
+  return setKnownWatched(h, hl, false);
+}
+
+// More than one possible contact also counts: a probe can then find out which one it is
+bool UITask::canPing(const SignalEntry& se) const {
+  ContactInfo ci;
+  return the_mesh.lookupUniqueContact(se.id_len ? se.id_hash : &se.id, se.id_len ? se.id_len : 1, ci) != 0;
+}
+
+bool UITask::setKnownWatched(const uint8_t* h, uint8_t hl, bool on) {
   int i = findKnownRepeater(h, hl);
   if (i < 0) return false;
   if (_known_rpts[i].watched != (on ? 1 : 0)) {
@@ -4761,6 +2858,7 @@ void UITask::gotoMenu(bool keep_position) {
 void UITask::leavePage() {
   ((HomeScreen*)home)->resetModes();
   messages->reset();
+  nodes->reset();
 }
 
 // Opens a page at its top level. Back from there returns to `from`: the dashboard or the menu.
@@ -4782,25 +2880,49 @@ void UITask::openMessages(UIScreen* from) {
   setCurrScreen(messages);
 }
 
+// A list of the Mesh nodes section (NodesScreen::View). Back from there returns to `from`.
+void UITask::openNodes(uint8_t list, UIScreen* from) {
+  leavePage();
+  nodes->open((NodesScreen::View)list);
+  _page_return = from;
+  setCurrScreen(nodes);
+}
+
+void UITask::backToNodes() { setCurrScreen(nodes); }
 void UITask::showMessages() { setCurrScreen(messages); }
 void UITask::replyTo(const ContactInfo& contact) { messages->openReply(contact); }
 void UITask::askLocation(const ContactInfo& contact) { messages->openLocation(contact); }
 
-bool UITask::drawStatusBar(DisplayDriver& display) { return ((HomeScreen*)home)->drawTopBar(display); }
+bool UITask::drawStatusBar(DisplayDriver& display, bool noise_floor) { return ((HomeScreen*)home)->drawTopBar(display, noise_floor); }
 int32_t UITask::tzSecs() const { return ((HomeScreen*)home)->tzSecs(); }
-int UITask::sortedPeople(uint16_t* out, int max) { return HomeScreen::sortContacts(out, max, 1); }
+int UITask::sortedPeople(uint16_t* out, int max) { return NodesScreen::bestContacts(out, max, NODES_PEOPLE); }
 
-// A path search that was started from a message: its result is shown on the Contacts page
+// A path search that was started from a message. Back from there returns to it.
 void UITask::showPathSearch(const ContactInfo& contact, uint32_t est_timeout) {
+  nodes->openPathSearch(contact, est_timeout);
+  setCurrScreen(nodes);
+}
+
+void UITask::backToMessages() {
+  if (messages->isAtTop()) messages->open();   // something else was opened there in between
+  setCurrScreen(messages);
+}
+
+#if ENV_INCLUDE_GPS == 1
+// The Navigation page with this target. Back from there returns to where the page that asked
+// for it was opened.
+void UITask::navigateTo(float lat, float lon, const char* name) {
   HomeScreen* hs = (HomeScreen*)home;
-  hs->resetModes();
-  hs->_page = HomeScreen::TRACE;
+  hs->_nav_wp_lat = lat;
+  hs->_nav_wp_lon = lon;
+  StrHelper::strncpy(hs->_nav_wp_name, name, sizeof(hs->_nav_wp_name));
+  hs->_nav_has_waypoint = true;
+  leavePage();   // `name` may be gone after this
+  hs->_page = HomeScreen::NAV;
   hs->_page_active = true;
-  hs->_ct_action_sel = 0;
-  memcpy(hs->_ct_action_key, contact.id.pub_key, PUB_KEY_SIZE);   // card shown when the result closes
-  hs->startPathWait(contact, est_timeout);
   setCurrScreen(home);
 }
+#endif
 
 void UITask::closePage() {
   if (_page_return == menu) gotoMenu(true);
@@ -4819,8 +2941,9 @@ void UITask::openQuickActions() {
 void UITask::gotoWeatherAlerts() {
   HomeScreen* hs = (HomeScreen*)home;
   UIScreen* on = curr == menu ? ((MenuScreen*)menu)->underlying() : curr;
-  if (on != dashboard && on != menu && on != home && on != messages) return;
+  if (on != dashboard && on != menu && on != home && on != messages && on != nodes) return;
   if (on == messages && !messages->isIdle()) return;   // writing or picking something: leave it be
+  if (on == nodes && !nodes->isIdle()) return;
   if (on == home && hs->isInSubState()) return;
   openPage(HomeScreen::WEATHER, dashboard);
   hs->_wx_view = HomeScreen::WXV_ALERTS;
@@ -4926,6 +3049,7 @@ void UITask::addToMsgLog(const char* origin, const char* text, bool is_sent, uin
     _auto_ping_queue_count = 0;
     _auto_ping_next = 0;
     _auto_ping_pending = false;
+    _manual_ping_id = 0;   // or a later automatic ping of that repeater would report as the user's
   }
   entry.expected_ack = expected_ack;
   memset(entry.older_acks, 0, sizeof(entry.older_acks));
@@ -5112,81 +3236,27 @@ void UITask::matchRxPacket(const uint8_t* packet_hash, uint8_t path_len, const u
 }
 
 void UITask::onPathUpdated(const ContactInfo& contact, int16_t rssi, int8_t snr_x4) {
-  if (!home) return;  // not yet initialized
-  HomeScreen* hs = (HomeScreen*)home;
-
-  // Cache path info for this contact
-  HomeScreen::ContactCache* cc = hs->findOrCreateCache(contact.id.pub_key);
-  cc->has_path_info = true;
-  // out_path_len is the ENCODED path_len byte, not a hop count: decode hop count and
-  // per-hop hash size, and copy the real byte length (hops * hash_size), clamped.
-  uint8_t phs = 1;
-  int hops = HomeScreen::decodeOutPathHops(contact.out_path_len, &phs);
-  cc->path_hash_size = phs;
-  if (hops <= 0) {
-    cc->path_hops = 0;   // 0 = direct, -1 (unknown/flood) also shown as direct here
-  } else {
-    cc->path_hops = (uint8_t)hops;
-    uint16_t total = (uint16_t)hops * phs;
-    if (total > MAX_PATH_SIZE) total = MAX_PATH_SIZE;
-    memcpy(cc->path, contact.out_path, total);
-  }
-  cc->rssi = rssi;
-  cc->snr_x4 = snr_x4;
-
-  if (!hs->_ct_path_pending) return;
-  if (memcmp(contact.id.pub_key, hs->_ct_path_key, PUB_KEY_SIZE) != 0) return;
-  hs->_ct_path_found = true;
+  if (nodes) nodes->onPath(contact, rssi, snr_x4);
 }
 
 void UITask::onTelemetryResponse(const ContactInfo& contact, float voltage, float temperature, float gps_lat, float gps_lon) {
-  if (!home) return;
-  HomeScreen* hs = (HomeScreen*)home;
-
-  // Cache telemetry for this contact
-  HomeScreen::ContactCache* cc = hs->findOrCreateCache(contact.id.pub_key);
-  cc->has_telem = true;
-  cc->voltage = voltage;
-  cc->temperature = temperature;
-  if (gps_lat != 0 || gps_lon != 0) {
-    cc->has_gps = true;
-    cc->gps_lat = gps_lat;
-    cc->gps_lon = gps_lon;
-  }
-
-  if (!hs->_ct_telem_pending && !hs->_ct_gps_pending) return;
-  if (hs->_ct_gps_pending) {
-    hs->_ct_gps_pending = false;
-    if (gps_lat != 0 || gps_lon != 0) {
-      hs->_ct_gps_done = true;
-    } else {
-      hs->_ct_gps_no_fix = true;
-    }
-  }
-  if (hs->_ct_telem_pending) {
-    hs->_ct_telem_done = true;
-    hs->_ct_telem_pending = false;
-  }
+  if (nodes) nodes->onTelemetry(contact, voltage, temperature, gps_lat, gps_lon);
 }
 
 void UITask::onStatusResponse(const ContactInfo& contact, uint32_t uptime_secs, uint16_t batt_mv) {
-  if (!home) return;
-  HomeScreen* hs = (HomeScreen*)home;
+  if (nodes) nodes->onStatus(contact, uptime_secs, batt_mv);
+}
 
-  // Cache status for this contact
-  HomeScreen::ContactCache* cc = hs->findOrCreateCache(contact.id.pub_key);
-  cc->has_status = true;
-  cc->uptime_secs = uptime_secs;
-  cc->batt_mv = batt_mv;
-
-  if (!hs->_ct_status_pending) return;
-  hs->_ct_status_done = true;
-  hs->_ct_status_pending = false;
+// The mesh waits for the answer to one ping only. When a page sends one, the automatic ping
+// that is under way is sent again afterwards: the answer would be taken for its own.
+void UITask::postponeAutoPing() {
+  if (!_auto_ping_pending) return;
+  _auto_ping_pending = false;
+  _auto_ping_next_time = millis() + 1000;
 }
 
 void UITask::onPingResponse(uint32_t latency_ms, float snr_there, float snr_back) {
-  if (!home) return;
-  HomeScreen* hs = (HomeScreen*)home;
+  if (!nodes) return;
 
   // Handle auto-ping response
   if (_auto_ping_pending) {
@@ -5196,8 +3266,10 @@ void UITask::onPingResponse(uint32_t latency_ms, float snr_there, float snr_back
       if (_signals[i].id == _auto_ping_current_id) {
         _signals[i].tx_snr_x4 = (int8_t)(snr_there * 4);
         _signals[i].has_tx = true;
+        _signals[i].tx_failed = false;
         _signals[i].fail_count = 0;
         _signals[i].tx_count++;
+        _signals[i].last_tx_time = millis();
         _signals[i].last_rtt_ms = latency_ms;
         // Update RX from ping reply (snr_back = how well we heard them)
         if (_signals[i].has_rx) {
@@ -5228,17 +3300,13 @@ void UITask::onPingResponse(uint32_t latency_ms, float snr_there, float snr_back
   }
 
   // Handle user-initiated ping
-  if (!hs->_ct_ping_pending) return;
-  hs->_ct_ping_done = true;
-  hs->_ct_ping_pending = false;
-  hs->_ct_ping_latency = latency_ms;
-  hs->_ct_ping_snr_there = snr_there;
-  hs->_ct_ping_snr_back = snr_back;
+  const uint8_t* pinged = nodes->onPing(latency_ms, snr_there, snr_back);
+  if (!pinged) return;
 
   // Update (or create) this repeater's entry with both TX+RX — don't wipe the
   // other tracked repeaters. We know the pinged contact's full pub_key, so store up to
   // 3 bytes: that keeps the entry unambiguous vs another repeater with the same 1st byte.
-  uint8_t repeater_id = hs->_ct_path_key[0];
+  uint8_t repeater_id = pinged[0];
   int idx = -1;
   for (int i = 0; i < _signal_count; i++) {
     if (_signals[i].id == repeater_id) { idx = i; break; }
@@ -5253,16 +3321,17 @@ void UITask::onPingResponse(uint32_t latency_ms, float snr_there, float snr_back
       }
     }
     memset(&_signals[idx], 0, sizeof(_signals[idx]));
-    setSignalHash(_signals[idx], hs->_ct_path_key, 3);
+    setSignalHash(_signals[idx], pinged, 3);
   } else if (_signals[idx].id_len < 3) {
-    setSignalHash(_signals[idx], hs->_ct_path_key, 3);  // enrich a short/1-byte entry
+    setSignalHash(_signals[idx], pinged, 3);  // enrich a short/1-byte entry
   }
-  rememberRepeaterHash(hs->_ct_path_key, 3);   // persist: acked ping confirms identity
+  rememberRepeaterHash(pinged, 3);   // persist: acked ping confirms identity
   _signals[idx].tx_snr_x4 = (int8_t)(snr_there * 4);
   _signals[idx].has_tx = true;
   _signals[idx].tx_failed = false;
   _signals[idx].fail_count = 0;
   _signals[idx].tx_count++;
+  _signals[idx].last_tx_time = millis();
   _signals[idx].last_rtt_ms = latency_ms;
   _signals[idx].rx_snr_x4 = (int8_t)(snr_back * 4);
   _signals[idx].has_rx = true;
@@ -5275,91 +3344,15 @@ void UITask::onPingResponse(uint32_t latency_ms, float snr_there, float snr_back
   _last_rx_time = millis();
 }
 
-void UITask::onDiscoverResponse(uint8_t node_type, int8_t snr_x4, int16_t rssi, uint8_t path_len, const uint8_t* pub_key, uint8_t pub_key_len) {
-  if (!home) return;
-  HomeScreen* hs = (HomeScreen*)home;
+void UITask::onDiscoverResponse(uint8_t node_type, int8_t rx_snr_x4, int8_t tx_snr_x4, int16_t rssi, uint8_t path_len, const uint8_t* pub_key, uint8_t pub_key_len) {
+  if (!nodes) return;
 
-  // Signal probe mode: collect repeaters for auto-ping
   if (_probe_active && node_type == ADV_TYPE_REPEATER && pub_key_len >= 1) {
-    uint8_t id = pub_key[0];
-    // Discovery carries the repeater's full pub_key, so store up to 3 bytes (not the
-    // path's hash size). That lets the signal entry be told apart from another repeater
-    // sharing the same first byte — otherwise a 1-byte entry is ambiguous and unpingable.
-    uint8_t dhsz = pub_key_len >= 3 ? 3 : (pub_key_len >= 1 ? pub_key_len : 1);
-    rememberRepeaterHash(pub_key, dhsz);   // persist: discovery confirms identity
-    // Find existing entry (keyed by first byte)
-    int existing = -1;
-    for (int i = 0; i < _signal_count; i++) {
-      if (_signals[i].id == id) { existing = i; break; }
-    }
-    if (existing >= 0) {
-      // Enrich the stored hash if discovery now gives us more bytes than before
-      if (dhsz > _signals[existing].id_len) {
-        setSignalHash(_signals[existing], pub_key, dhsz);
-        // The richer hash may resolve an entry that couldn't be pinged before (the
-        // whole point of an ambiguity probe) — queue a TX check right away instead
-        // of waiting out the sweep backoff.
-        if (!_signals[existing].has_tx && _auto_ping_queue_count < AUTO_PING_QUEUE_MAX) {
-          _signals[existing].last_ping_time = 0;
-          _auto_ping_queue[_auto_ping_queue_count++] = id;
-        }
-      }
-    } else if (_signal_count < SIGNAL_MAX && _auto_ping_queue_count < AUTO_PING_QUEUE_MAX) {
-      setSignalHash(_signals[_signal_count], pub_key, dhsz);
-      _signals[_signal_count].rx_snr_x4 = snr_x4;
-      _signals[_signal_count].has_rx = true;
-      _signals[_signal_count].tx_snr_x4 = 0;
-      _signals[_signal_count].has_tx = false;
-      _signals[_signal_count].tx_failed = false;
-      _signals[_signal_count].last_heard = millis();
-      _signals[_signal_count].rx_count = 1;
-      _signals[_signal_count].tx_count = 0;
-      _signals[_signal_count].last_rtt_ms = 0;
-      _signals[_signal_count].fail_count = 0;
-      _signals[_signal_count].last_fail_time = 0;
-      _signals[_signal_count].last_ping_time = 0;
-      _signal_count++;
-      _signal_time = millis();
-      _auto_ping_queue[_auto_ping_queue_count++] = id;
-    }
-    // Fall through — NearbyScreen handler below won't trigger since _scan_active is false
+    onProbeAnswer(pub_key, pub_key_len, rx_snr_x4, tx_snr_x4);
   }
 
-  if (!hs->_scan_active) return;
-
-  // Check for duplicate by pub_key prefix (4 bytes)
-  for (int i = 0; i < hs->_scan_count; i++) {
-    if (hs->_scan_results[i].valid && pub_key_len >= 4 &&
-        memcmp(hs->_scan_results[i].pub_key, pub_key, 4) == 0) {
-      return;  // duplicate
-    }
-  }
-
-  // Find empty slot
-  if (hs->_scan_count >= SCAN_RESULT_SIZE) return;
-
-  HomeScreen::ScanResult& sr = hs->_scan_results[hs->_scan_count];
-  memset(&sr, 0, sizeof(sr));
-  sr.valid = true;
-  sr.node_type = node_type;
-  sr.snr_x4 = snr_x4;
-  sr.rssi = rssi;
-  sr.path_len = path_len & 0x3F;  // decode hop count (top 2 bits of the raw byte = hash size)
-  int copy_len = pub_key_len < PUB_KEY_SIZE ? pub_key_len : PUB_KEY_SIZE;
-  memcpy(sr.pub_key, pub_key, copy_len);
-
-  // Try to look up contact
-  ContactInfo* ci = the_mesh.lookupContactByPubKey(pub_key, copy_len);
-  if (ci) {
-    strncpy(sr.name, ci->name, sizeof(sr.name) - 1);
-    sr.name[sizeof(sr.name) - 1] = '\0';
-    sr.in_contacts = true;
-  } else {
-    snprintf(sr.name, sizeof(sr.name), "<%02X> ???", pub_key[0]);
-    sr.in_contacts = false;
-  }
-
-  hs->_scan_count++;
+  // Nearby scan (never at the same time). The low 6 bits of path_len are the hop count.
+  nodes->onDiscovered(node_type, rx_snr_x4, tx_snr_x4, rssi, path_len & 0x3F, pub_key, pub_key_len);
 }
 
 /*
@@ -5536,14 +3529,12 @@ void UITask::loop() {
 
   userLedHandler();
 
-  // Process auto-ping queue
-  if (_auto_ping_queue_count > 0 && !_auto_ping_pending &&
+  // Process auto-ping queue. Not during a probe: packets heard meanwhile can queue
+  // pings, and sending them would drown out the answers.
+  if (_auto_ping_queue_count > 0 && !_auto_ping_pending && !_probe_active &&
       _auto_ping_next < _auto_ping_queue_count &&
       millis() >= _auto_ping_next_time) {
-    HomeScreen* hs = home ? (HomeScreen*)home : nullptr;
-    bool user_ping_active = hs && hs->_ct_ping_pending;
-
-    if (!user_ping_active) {
+    if (!nodes->isPinging()) {
       uint8_t hash = _auto_ping_queue[_auto_ping_next];
       // Resolve the queued 1-byte id to its signal entry, then look the contact up by
       // the FULL captured hash (id_hash/id_len). A bare 1-byte prefix can resolve to the
@@ -5692,6 +3683,13 @@ void UITask::loop() {
   if (millis() >= next_watch_check) {
     next_watch_check = millis() + 2000;
     unsigned long silent_ms = 300000UL / td;  // same threshold that would have pruned it
+
+    // A probe also measures repeaters that can't be pinged. Nothing refreshes their TX value:
+    // keep it as long as a repeater is kept without being heard, then it is unknown again.
+    // Here and not in the sweep below, which does not run with Auto TX off.
+    for (uint8_t i = 0; i < _signal_count; i++) {
+      if (_signals[i].has_tx && millis() - _signals[i].last_tx_time > silent_ms && !canPing(_signals[i])) _signals[i].has_tx = false;
+    }
     for (int k = 0; k < KNOWN_RPT_MAX; k++) {
       auto& kr = _known_rpts[k];
       if (kr.len == 0 || !kr.watched) continue;
@@ -5771,6 +3769,7 @@ void UITask::loop() {
       _signal_count > 0 && millis() >= _retry_ping_time) {
     _retry_ping_time = millis() + 60000UL / td;
 
+
     // Find best repeater (shared scorer — matches the status-bar highlight + app)
     int best = pickBestSignal();
     if (best < 0) best = 0;
@@ -5793,7 +3792,7 @@ void UITask::loop() {
     if (best_age < 300000UL / td) {
       bool retry_failed = _signals[best].tx_failed && fail_interval > 0 &&
                           (millis() - _signals[best].last_fail_time > fail_interval);
-      bool refresh_stale = tx_age > best_interval && _signals[best].has_tx;
+      bool refresh_stale = tx_age > best_interval && _signals[best].has_tx && canPing(_signals[best]);
       // tx_age guard: an unresolvable (ambiguous/unknown) entry stamps last_ping_time
       // without setting tx_failed, so don't re-queue it on every sweep
       bool never_checked = !_signals[best].has_tx && !_signals[best].tx_failed &&
@@ -5816,7 +3815,7 @@ void UITask::loop() {
       bool retry_failed = _signals[i].tx_failed && fi > 0 &&
                           (millis() - _signals[i].last_fail_time > fi);
       unsigned long txa = _signals[i].last_ping_time > 0 ? millis() - _signals[i].last_ping_time : 999999UL;
-      bool refresh_stale = txa > 120000UL / td && _signals[i].has_tx;
+      bool refresh_stale = txa > 120000UL / td && _signals[i].has_tx && canPing(_signals[i]);
       // txa guard: unresolvable entries stamp last_ping_time without tx_failed —
       // back off instead of re-queueing them on every sweep
       bool never_checked = !_signals[i].has_tx && !_signals[i].tx_failed &&
@@ -5837,12 +3836,7 @@ void UITask::loop() {
   // Signal probe completion: discovery scan finished
   if (_probe_active && millis() > _probe_timeout) {
     _probe_active = false;
-    if (_auto_tx_enabled && _signal_count > 0) {
-      _auto_ping_next = 0;
-      _auto_ping_next_time = millis() + 500;
-    } else if (_signal_count == 0) {
-      showAlert("No repeaters found", 1500);
-    }
+    if (_signal_count == 0) showAlert("No repeaters found", 1500);
   }
 
   // Companion-app explicit signal-probe request (circle-arrow refresh in the app)
@@ -5908,11 +3902,17 @@ void UITask::loop() {
 #endif
 
   if (curr) curr->poll();
+  if (curr != nodes) nodes->poll();   // a scan or request goes on under the quick actions
 
   if (_display != NULL && _display->isOn()) {
     if (millis() >= _next_refresh && curr) {
-      _display->startFrame();
-      int delay_millis = curr->render(*_display);
+      UIScreen* drawn;
+      int delay_millis;
+      do {   // again if a page found that it has to close
+        drawn = curr;
+        _display->startFrame();
+        delay_millis = curr->render(*_display);
+      } while (curr != drawn);
       if (millis() < _alert_expiry) {  // render alert popup
         _display->setTextSize(1);
         int y = _display->height() / 3;
@@ -5996,16 +3996,25 @@ char UITask::handleDoubleClick(char c) {
   return c;
 }
 
-void UITask::startSignalProbe(bool manual) {
-  HomeScreen* hs = home ? (HomeScreen*)home : nullptr;
-  if (!hs) return;
+bool UITask::startSignalProbe(bool manual) {
+  if (!nodes) return false;
 
-  // Don't interfere with another probe, NearbyScreen scan, active pings, or user composing
-  if (_probe_active || hs->_scan_active || _auto_ping_queue_count > 0 || _auto_ping_pending || hs->_ct_ping_pending) {
-    if (manual) showAlert("Busy, try again", 1200);
-    return;
+  if (manual) {
+    // Asked for by the user: only the user's own exchanges are in the way (a Nearby scan, a
+    // ping from a contact's card). Automatic pings give way: they are cancelled below, and
+    // with Auto TX on there is one queued or in flight much of the time.
+    if (nodes->isScanning() || nodes->isPinging()) {
+      showAlert("Busy, try again", 1200);
+      return false;
+    }
+    if (_probe_active) {   // an automatic probe is already listening: its answers are the result
+      showAlert("Signal probe...", 2000);
+      return true;
+    }
+  } else if (_probe_active || nodes->isScanning() || _auto_ping_queue_count > 0 || _auto_ping_pending || nodes->isPinging()) {
+    return false;   // an automatic probe waits for everything else
   }
-  if (curr == messages && !messages->isIdle()) return;
+  if (curr == messages && !messages->isIdle()) return false;
 
   // Start discovery scan
   _probe_scan_tag = random(1, 0x7FFFFFFF);
@@ -6014,14 +4023,17 @@ void UITask::startSignalProbe(bool manual) {
   _probe_timeout = millis() + 8000;
   _probe_done = true;
 
-  // Cancel in-flight pings (don't wipe signal entries — new discoveries merge in)
+  // Cancel in-flight pings (don't wipe signal entries — new discoveries merge in). An answer
+  // that still comes is ignored: onPingResponse() finds nothing waiting for it.
   _auto_ping_queue_count = 0;
   _auto_ping_next = 0;
   _auto_ping_pending = false;
+  _manual_ping_id = 0;
 
   if (manual) {
     showAlert("Signal probe...", 2000);
   }
+  return true;
 }
 
 char UITask::handleTripleClick(char c) {
