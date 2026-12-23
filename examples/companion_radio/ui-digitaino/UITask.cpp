@@ -67,6 +67,14 @@ static const char* preset_defaults[PRESET_MSG_COUNT] = {
 };
 static const char* preset_messages[PRESET_MSG_COUNT];
 
+// First empty slot for a new preset text (never the GPS slot), or -1 if full
+static int findFreePresetSlot() {
+  for (int i = 0; i < PRESET_MSG_COUNT; i++) {
+    if (i != PRESET_GPS_INDEX && preset_buf[i][0] == '\0') return i;
+  }
+  return -1;
+}
+
 static void loadPresetsFromFile() {
   // Initialize with compile-time defaults
   for (int i = 0; i < PRESET_MSG_COUNT; i++) {
@@ -88,23 +96,28 @@ static void loadPresetsFromFile() {
   if (f) {
     int idx = 0;
     while (idx < PRESET_MSG_COUNT && f.available()) {
-      char line[PRESET_MAX_LEN];
+      // Lines are positional: a blank line is an empty slot. Read up to the newline even
+      // when the text is full, so the rest of a long line is not taken as the next slot.
       int len = 0;
-      while (len < PRESET_MAX_LEN - 1 && f.available()) {
+      while (f.available()) {
         char ch = f.read();
         if (ch == '\n') break;
         if (ch == '\r') continue;
-        line[len++] = ch;
+        if (len < PRESET_MAX_LEN - 1) preset_buf[idx][len++] = ch;
       }
-      line[len] = '\0';
-      if (len > 0) {
-        strncpy(preset_buf[idx], line, PRESET_MAX_LEN - 1);
-        preset_buf[idx][PRESET_MAX_LEN - 1] = '\0';
-        idx++;
-      }
+      preset_buf[idx][len] = '\0';
+      idx++;
     }
     f.close();
     MESH_DEBUG_PRINTLN("Loaded presets from /presets.txt");
+  }
+
+  // The GPS slot is always shown as "Send Location", so text in it can't be used:
+  // move it to a free slot, or drop it if there is none
+  if (preset_buf[PRESET_GPS_INDEX][0] != '\0') {
+    int slot = findFreePresetSlot();
+    if (slot >= 0) strcpy(preset_buf[slot], preset_buf[PRESET_GPS_INDEX]);
+    preset_buf[PRESET_GPS_INDEX][0] = '\0';
   }
 }
 
@@ -365,7 +378,7 @@ class HomeScreen : public UIScreen {
   uint8_t _settings_sel;
   // Radio page TX power edit state
   bool _radio_edit_mode;          // true = currently adjusting TX power
-  int8_t _radio_orig_power;       // saved before edit; restored on CANCEL
+  int8_t _radio_edit_power;       // value being edited; written to prefs only on ENTER
   uint8_t _ct_filter;  // 0=All, 1=Contacts, 2=Repeaters
   // Message channel filter
   int _msg_vscroll;             // first visible display line in multi-line mode
@@ -529,6 +542,14 @@ class HomeScreen : public UIScreen {
 
   // Build message filter options by scanning message log for unique channel_idx values and DM contacts
   void rebuildMsgFilters() {
+    // The list is newest-first, so a new message can move the selected thread to another
+    // index: note which thread it is, and select it again below.
+    int sel_ch = -99;
+    char sel_dm[24] = "";
+    if (_msg_filter > 0 && _msg_filter < _msg_filter_count) {
+      sel_ch = _msg_filter_channels[_msg_filter];
+      if (sel_ch < 0) strcpy(sel_dm, _msg_filter_dm_names[-sel_ch - 2]);
+    }
     _msg_filter_count = 1;  // index 0 = "All"
     _msg_filter_channels[0] = -99;  // sentinel for "All"
     int dm_count = 0;
@@ -564,7 +585,22 @@ class HomeScreen : public UIScreen {
         }
       }
     }
-    if (_msg_filter >= _msg_filter_count) _msg_filter = 0;
+    _msg_filter = 0;
+    for (int j = 1; j < _msg_filter_count && sel_ch != -99; j++) {
+      int fval = _msg_filter_channels[j];
+      if (sel_ch >= 0 ? (fval == sel_ch)
+                      : (fval < 0 && strcmp(_msg_filter_dm_names[-fval - 2], sel_dm) == 0)) {
+        _msg_filter = j;
+        break;
+      }
+    }
+    if (_msg_filter == 0 && sel_ch != -99) {   // the selected thread is gone: now on "All"
+      _msg_compose_menu = false;  // no target to send to
+      _msg_sel = 0xFF;  // clamp to newest (bottom) on render
+      _msg_sel_prev = 0xFF;
+      _msg_scroll_px = 0;
+      _msg_vscroll = 0;
+    }
   }
 
   // Check if message passes current filter
@@ -1238,7 +1274,7 @@ class HomeScreen : public UIScreen {
       case SG_BEEP:    snprintf(buf, len, "Beep w/ BLE [%s]", _beep_on_ble ? "ON" : "OFF"); break;
       case SG_TXPOWER:
         if (_radio_edit_mode) {
-          if ((millis() / 400) & 1) snprintf(buf, len, "TX power [%ddBm] -/+", _node_prefs->tx_power_dbm);
+          if ((millis() / 400) & 1) snprintf(buf, len, "TX power [%ddBm] -/+", _radio_edit_power);
           else                      snprintf(buf, len, "TX power [   dBm] -/+");
         } else {
           snprintf(buf, len, "TX power %ddBm", _node_prefs->tx_power_dbm);
@@ -2009,7 +2045,7 @@ public:
        _preset_sel(0), _msg_sel(0xFF), _msg_sel_prev(0xFF), _msg_scroll_px(0),
        _msg_detail(false), _msg_detail_scroll(0), _msg_reply_menu(false), _msg_reply_sel(0), _shutdown_init(false), _show_voltage(node_prefs->ui_flags & 0x01), _show_speed(node_prefs->ui_flags & 0x04),
        _show_snr(node_prefs->ui_flags & 0x02), _beep_on_ble(node_prefs->ui_flags & 0x08), _auto_tx_check(!(node_prefs->ui_flags & 0x10)), _motion_mode_setting((node_prefs->ui_flags >> 5) & 0x03), _pkt_sel(0), _pkt_detail(false), _pkt_detail_scroll(0), _path_sel(-1), _max_speed(0), _odometer(0), _odo_last(0), _odo_last_lat(0), _odo_last_lon(0), _nav_screen_lock(false), _nav_has_waypoint(false),
-       _page_active(false), _settings_sel(0), _radio_edit_mode(false), _radio_orig_power(0), _ct_filter(0), _msg_vscroll(0), _msg_filter(0), _msg_filter_count(0), _msg_compose_menu(false), _msg_compose_sel(0), _msg_target_menu(false), _msg_target_sel(0),
+       _page_active(false), _settings_sel(0), _radio_edit_mode(false), _radio_edit_power(0), _ct_filter(0), _msg_vscroll(0), _msg_filter(0), _msg_filter_count(0), _msg_compose_menu(false), _msg_compose_sel(0), _msg_target_menu(false), _msg_target_sel(0),
        _preset_target_choosing(false), _preset_target_sel(0), _preset_edit_mode(false), _preset_edit_sel(0),
        _ct_sel(0), _ct_count(0), _ct_action(false), _ct_action_sel(0), _ct_action_count(0), _ct_detail_scroll(0),
        _ct_path_pending(false), _ct_path_found(false),
@@ -2037,7 +2073,7 @@ public:
            _ct_telem_done || _ct_status_pending || _ct_status_done ||
            _ct_ping_pending || _ct_ping_done ||
            _ct_gps_pending || _ct_gps_done || _ct_gps_no_fix ||
-           _preset_target_choosing || _preset_edit_mode || _scan_action || _sig_action || _wx_detail || _wx_pick;
+           _preset_target_choosing || _preset_edit_mode || _scan_action || _sig_action || _wx_detail || _wx_pick || _radio_edit_mode;
   }
 
   void enterStatusBar() {
@@ -2201,8 +2237,8 @@ public:
       int scroll = (_launcher_sel >= visible) ? (_launcher_sel - visible + 1) : 0;
       if (scroll > total - visible) scroll = (total > visible) ? total - visible : 0;
       if (scroll < 0) scroll = 0;
-      int y = TOP_BAR_H + 12;
-      for (int i = scroll; i < scroll + visible && i < total; i++, y += 12) {
+      int y = TOP_BAR_H + 10;
+      for (int i = scroll; i < scroll + visible && i < total; i++, y += 10) {
         bool selected = (i == _launcher_sel);
         display.setColor(selected ? UIColor::title_txt : UIColor::secondary_txt);
         if (selected) { display.setCursor(0, y); display.print(">"); }
@@ -2386,7 +2422,7 @@ public:
       if (_msg_detail && _task->_msg_log_count > 0) {
         // Scrollable detail view for selected message
         int log_idx = getFilteredMsgIndex(_msg_sel);
-        if (log_idx < 0) { _msg_detail = false; log_idx = 0; }
+        if (log_idx < 0) { _msg_detail = false; _msg_reply_menu = false; log_idx = 0; }
         int buf_idx = (_task->_msg_log_next - 1 - log_idx + MSG_LOG_SIZE) % MSG_LOG_SIZE;
         auto& entry = _task->_msg_log[buf_idx];
 
@@ -2856,7 +2892,7 @@ public:
             }
             display.drawTextEllipsized(8, y, display.width() - 8, label);
           }
-        } else if (filtered_total == 0) {
+        } else if (filtered_total == 0 && !_msg_target_menu) {
           display.setColor(UIColor::secondary_txt);
           display.drawTextCentered(display.width() / 2, TOP_BAR_H + 24, "No messages yet");
           // Hint: compose is below
@@ -4176,7 +4212,7 @@ public:
         // Blink off — print empty space to draw attention
         sprintf(tmp, "TX: [   dBm]  -/+");
       } else if (_radio_edit_mode) {
-        sprintf(tmp, "TX: [%ddBm]  -/+", _node_prefs->tx_power_dbm);
+        sprintf(tmp, "TX: [%ddBm]  -/+", _radio_edit_power);
       } else {
         sprintf(tmp, "TX: %ddBm     ENT=edit", _node_prefs->tx_power_dbm);
       }
@@ -4740,8 +4776,11 @@ public:
       clampSettingsSel(items, n);
 
       const int visible = 4;
-      int scroll = (_settings_sel >= visible) ? (_settings_sel - visible + 1) : 0;
-      if (scroll > n - visible) scroll = (n > visible) ? n - visible : 0;
+      // Also show the headers / read-only rows that follow the selection, as they can't be selected
+      int last = _settings_sel;
+      while (last + 1 < n && !settingSelectable(items[last + 1])) last++;
+      int scroll = last - visible + 1;
+      if (scroll > _settings_sel) scroll = _settings_sel;
       if (scroll < 0) scroll = 0;
 
       int y = TOP_BAR_H + 10;
@@ -4774,7 +4813,6 @@ public:
     }
     // Faster refresh when scrolling message text
     if (_page == HomePage::MESSAGES && _msg_scroll_px > 0) {
-      _task->extendAutoOff();
       return 400;
     }
     // Fast refresh for flashing ping indicator on Signals page
@@ -5606,9 +5644,12 @@ public:
               int result = the_mesh.sendPathFind(ci, est_timeout);
               if (result != MSG_SEND_FAILED) {
                 _msg_detail = false;
+                _msg_reply_menu = false;
                 _path_sel = -1;
                 _page = HomePage::TRACE;
                 _page_active = true;
+                memcpy(_ct_action_key, ci.id.pub_key, PUB_KEY_SIZE);  // card shown when the result closes
+                _ct_action_sel = 0;
                 _ct_path_pending = true;
                 _ct_path_found = false;
                 _ct_detail_scroll = 0;
@@ -5881,6 +5922,7 @@ public:
         }
         if (c == KEY_ENTER) {
           _msg_target_menu = false;
+          _task->_preset_pending = false;  // composing, not sending a preset
           if (_msg_target_sel == 0) {
             _task->gotoChannelSelect();
           } else {
@@ -5975,6 +6017,7 @@ public:
         }
         if (c == KEY_CANCEL) {
           _preset_target_choosing = false;
+          _task->_preset_pending = false;
           return true;
         }
         if (c == KEY_ENTER) {
@@ -6068,11 +6111,7 @@ public:
         }
         if (_preset_sel == PRESET_MSG_COUNT + 4) {
           // "[+ Add Message]" selected - enter compose, save result as preset
-          int slot = -1;
-          for (int i = 0; i < PRESET_MSG_COUNT; i++) {
-            if (preset_buf[i][0] == '\0') { slot = i; break; }
-          }
-          if (slot < 0) {
+          if (findFreePresetSlot() < 0) {
             _task->showAlert("Presets full!", 800);
           } else {
             _task->_preset_add_mode = true;
@@ -6209,15 +6248,16 @@ public:
       const int8_t TX_PWR_MAX = 22;
       if (_radio_edit_mode) {
         if (c == KEY_UP) {
-          if (_node_prefs->tx_power_dbm < TX_PWR_MAX) _node_prefs->tx_power_dbm++;
+          if (_radio_edit_power < TX_PWR_MAX) _radio_edit_power++;
           return true;
         }
         if (c == KEY_DOWN) {
-          if (_node_prefs->tx_power_dbm > TX_PWR_MIN) _node_prefs->tx_power_dbm--;
+          if (_radio_edit_power > TX_PWR_MIN) _radio_edit_power--;
           return true;
         }
         if (c == KEY_ENTER) {
           // Commit: apply to radio and persist
+          _node_prefs->tx_power_dbm = _radio_edit_power;
           radio_driver.setTxPower(_node_prefs->tx_power_dbm);
           the_mesh.savePrefs();
           _radio_edit_mode = false;
@@ -6225,14 +6265,13 @@ public:
           return true;
         }
         if (c == KEY_CANCEL) {
-          // Revert
-          _node_prefs->tx_power_dbm = _radio_orig_power;
+          // Prefs were not touched, so nothing to revert
           _radio_edit_mode = false;
           return true;
         }
       } else {
         if (c == KEY_ENTER) {
-          _radio_orig_power = _node_prefs->tx_power_dbm;
+          _radio_edit_power = _node_prefs->tx_power_dbm;
           _radio_edit_mode = true;
           return true;
         }
@@ -6249,16 +6288,17 @@ public:
       if (_radio_edit_mode) {
         const int8_t TX_PWR_MIN = -9;
         const int8_t TX_PWR_MAX = 22;
-        if (c == KEY_UP || c == KEY_RIGHT) { if (_node_prefs->tx_power_dbm < TX_PWR_MAX) _node_prefs->tx_power_dbm++; return true; }
-        if (c == KEY_DOWN || c == KEY_LEFT) { if (_node_prefs->tx_power_dbm > TX_PWR_MIN) _node_prefs->tx_power_dbm--; return true; }
+        if (c == KEY_UP || c == KEY_RIGHT) { if (_radio_edit_power < TX_PWR_MAX) _radio_edit_power++; return true; }
+        if (c == KEY_DOWN || c == KEY_LEFT) { if (_radio_edit_power > TX_PWR_MIN) _radio_edit_power--; return true; }
         if (c == KEY_ENTER) {
+          _node_prefs->tx_power_dbm = _radio_edit_power;
           radio_driver.setTxPower(_node_prefs->tx_power_dbm);
           the_mesh.savePrefs();
           _radio_edit_mode = false;
           _task->showAlert("TX power saved", 600);
           return true;
         }
-        if (c == KEY_CANCEL) { _node_prefs->tx_power_dbm = _radio_orig_power; _radio_edit_mode = false; return true; }
+        if (c == KEY_CANCEL) { _radio_edit_mode = false; return true; }
         return true;
       }
 
@@ -6318,7 +6358,7 @@ public:
             _task->showAlert(_beep_on_ble ? "Beep w/ BLE: ON" : "Beep w/ BLE: OFF", 800);
             break;
           case SG_TXPOWER:
-            _radio_orig_power = _node_prefs->tx_power_dbm; _radio_edit_mode = true;
+            _radio_edit_power = _node_prefs->tx_power_dbm; _radio_edit_mode = true;
             break;
 #if ENV_INCLUDE_GPS == 1
           case SG_GPS:
@@ -6361,93 +6401,6 @@ public:
     if (c == KEY_CANCEL) {
       _page_active = false;
       _nav_screen_lock = false;
-      return true;
-    }
-    return false;
-  }
-};
-
-class MsgPreviewScreen : public UIScreen {
-  UITask* _task;
-  mesh::RTCClock* _rtc;
-
-  struct MsgEntry {
-    uint32_t timestamp;
-    char origin[62];
-    char msg[78];
-  };
-  #define MAX_UNREAD_MSGS   32
-  int num_unread;
-  int head = MAX_UNREAD_MSGS - 1; // index of latest unread message
-  MsgEntry unread[MAX_UNREAD_MSGS];
-
-public:
-  MsgPreviewScreen(UITask* task, mesh::RTCClock* rtc) : _task(task), _rtc(rtc) { num_unread = 0; }
-
-  void addPreview(uint8_t path_len, const char* from_name, const char* msg) {
-    head = (head + 1) % MAX_UNREAD_MSGS;
-    if (num_unread < MAX_UNREAD_MSGS) num_unread++;
-
-    auto p = &unread[head];
-    p->timestamp = _rtc->getCurrentTime();
-    if (path_len == 0xFF) {
-      snprintf(p->origin, sizeof(p->origin), "(D) %s:", from_name);
-    } else {
-      snprintf(p->origin, sizeof(p->origin), "(%d) %s:", (uint32_t) path_len, from_name);
-    }
-    StrHelper::strncpy(p->msg, msg, sizeof(p->msg));
-  }
-
-  int render(DisplayDriver& display) override {
-    char tmp[16];
-    display.setCursor(0, 0);
-    display.setTextSize(1);
-    display.setColor(UIColor::corp_blue);
-    sprintf(tmp, "Unread: %d", num_unread);
-    display.print(tmp);
-
-    auto p = &unread[head];
-
-    int secs = _rtc->getCurrentTime() - p->timestamp;
-    if (secs < 60) {
-      sprintf(tmp, "%ds", secs);
-    } else if (secs < 60*60) {
-      sprintf(tmp, "%dm", secs / 60);
-    } else {
-      sprintf(tmp, "%dh", secs / (60*60));
-    }
-    display.setCursor(display.width() - display.getTextWidth(tmp) - 2, 0);
-    display.print(tmp);
-
-    display.drawRect(0, 11, display.width(), 1);  // horiz line
-
-    display.setColor(UIColor::title_txt);
-    char filtered_origin[sizeof(p->origin)];
-    display.translateUTF8ToBlocks(filtered_origin, p->origin, sizeof(filtered_origin));
-    // Ellipsize: a long sender name must not wrap onto the message text below
-    display.drawTextEllipsized(0, 14, display.width(), filtered_origin);
-
-    display.setCursor(0, 25);
-    display.setColor(UIColor::primary_txt);
-    char filtered_msg[sizeof(p->msg)];
-    display.translateUTF8ToBlocks(filtered_msg, p->msg, sizeof(filtered_msg));
-    display.printWordWrap(filtered_msg, display.width());
-
-    return display.isEink() ? 10000 : 1000;
-  }
-
-  bool handleInput(char c) override {
-    if (c == KEY_NEXT || c == KEY_RIGHT) {
-      head = (head + MAX_UNREAD_MSGS - 1) % MAX_UNREAD_MSGS;
-      num_unread--;
-      if (num_unread == 0) {
-        _task->gotoHomeScreen();
-      }
-      return true;
-    }
-    if (c == KEY_ENTER) {
-      num_unread = 0;  // clear unread queue
-      _task->gotoHomeScreen();
       return true;
     }
     return false;
@@ -6615,20 +6568,19 @@ public:
         if (_compose_len > 0 && _task->_preset_add_mode) {
           // Save composed text as new preset
           _task->_preset_add_mode = false;
-          for (int i = 0; i < PRESET_MSG_COUNT; i++) {
-            if (preset_buf[i][0] == '\0') {
-              strncpy(preset_buf[i], _compose_buf, PRESET_MAX_LEN - 1);
-              preset_buf[i][PRESET_MAX_LEN - 1] = '\0';
-              preset_messages[i] = preset_buf[i];
-              savePresetsToFile();
-              _task->showAlert("Preset saved!", 800);
-              break;
-            }
+          int slot = findFreePresetSlot();
+          if (slot >= 0) {
+            strncpy(preset_buf[slot], _compose_buf, PRESET_MAX_LEN - 1);
+            preset_buf[slot][PRESET_MAX_LEN - 1] = '\0';
+            preset_messages[slot] = preset_buf[slot];
+            savePresetsToFile();
+            _task->showAlert("Preset saved!", 800);
           }
           reset();
           _task->gotoHomeScreen();
           return true;
         }
+        _task->_preset_add_mode = false;  // SND with no text also leaves add mode
         if (_compose_len > 0) {
           if (_dm_mode) {
             uint32_t ts = the_mesh.getRTCClock()->getCurrentTimeUnique();
@@ -6796,6 +6748,7 @@ public:
   bool handleInput(char c) override {
     if (_num_filtered == 0) {
       if (c == KEY_CANCEL || c == KEY_ENTER) {
+        _task->_preset_pending = false;
         _task->gotoHomeScreen();
         return true;
       }
@@ -6892,6 +6845,7 @@ public:
   bool handleInput(char c) override {
     if (_num_channels == 0) {
       if (c == KEY_CANCEL || c == KEY_ENTER) {
+        _task->_preset_pending = false;
         _task->gotoHomeScreen();
         return true;
       }
@@ -6995,7 +6949,6 @@ void UITask::begin(DisplayDriver* display, SensorManager* sensors, NodePrefs* no
 
   splash = new SplashScreen(this);
   home = new HomeScreen(this, &rtc_clock, sensors, node_prefs);
-  msg_preview = new MsgPreviewScreen(this, &rtc_clock);
   compose = new ComposeScreen(this);
   contact_select = new ContactSelectScreen(this);
   channel_select = new ChannelSelectScreen(this);
@@ -7316,6 +7269,20 @@ void UITask::logPacket(uint8_t payload_type, uint8_t path_len, const uint8_t* pa
 }
 
 void UITask::addToMsgLog(const char* origin, const char* text, bool is_sent, uint8_t path_len, int channel_idx, const char* contact_name, const uint8_t* path, const uint8_t* packet_hash, uint32_t expected_ack) {
+  // When the log is full the oldest message is overwritten and the rest move down one:
+  // keep the list cursor, or an open detail view (and its reply target), on the same message.
+  HomeScreen* hs = (HomeScreen*)home;
+  if (hs && hs->_msg_sel != 0xFF && _msg_log_count == MSG_LOG_SIZE && hs->msgPassesFilter(MSG_LOG_SIZE - 1)) {
+    if (hs->_msg_sel > 0) {
+      hs->_msg_sel--;
+    } else if (hs->_msg_detail) {   // the open message itself is going away
+      hs->_msg_detail = false;
+      hs->_msg_reply_menu = false;
+      hs->_msg_detail_scroll = 0;
+      hs->_path_sel = -1;
+    }
+  }
+
   auto& entry = _msg_log[_msg_log_next];
   entry.timestamp = the_mesh.getRTCClock()->getCurrentTime();
   strncpy(entry.origin, origin, sizeof(entry.origin) - 1);
@@ -7797,6 +7764,11 @@ void UITask::onDiscoverResponse(uint8_t node_type, int8_t snr_x4, int16_t rssi, 
 */
 void UITask::shutdown(bool restart){
 
+  if (_known_dirty) {   // loop() saves this on a timer, so don't lose a recent change
+    _known_dirty = false;
+    saveKnownRepeaters(this);
+  }
+
   #ifdef PIN_BUZZER
   /* note: we have a choice here -
      we can do a blocking buzzer.loop() with non-deterministic consequences
@@ -7866,6 +7838,13 @@ void UITask::loop() {
   ev = back_btn.check();
   if (ev == BUTTON_EVENT_CLICK) {
     c = checkDisplayOn(KEY_CANCEL);
+  } else if (curr == compose && (ev == BUTTON_EVENT_DOUBLE_CLICK || ev == BUTTON_EVENT_TRIPLE_CLICK)) {
+    // Back is backspace here: fast presses count one by one (the last is handled below)
+    c = checkDisplayOn(KEY_CANCEL);
+    for (int n = (ev == BUTTON_EVENT_TRIPLE_CLICK) ? 2 : 1; c != 0 && n > 0; n--) {
+      curr->handleInput(c);
+      if (curr != compose) c = 0;   // composer closed: drop the remaining presses
+    }
   } else if (ev == BUTTON_EVENT_DOUBLE_CLICK) {
     checkDisplayOn(KEY_CANCEL);
     startSignalProbe(true);
@@ -8378,6 +8357,8 @@ char UITask::handleLongPress(char c) {
   if (millis() - ui_started_at < 8000) {   // long press in first 8 seconds since startup -> CLI/rescue
     the_mesh.enterCLIRescue();
     c = 0;   // consume event
+  } else {
+    c = checkDisplayOn(c);   // if display is off, only wake it, same as a click
   }
   return c;
 }

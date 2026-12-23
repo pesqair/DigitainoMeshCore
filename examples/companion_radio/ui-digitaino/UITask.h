@@ -55,7 +55,6 @@ class UITask : public DigitainoUI {
 
   UIScreen* splash;
   UIScreen* home;
-  UIScreen* msg_preview;
   UIScreen* compose;
   UIScreen* contact_select;
   UIScreen* channel_select;
