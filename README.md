@@ -10,11 +10,20 @@ This is a customized version of MeshCore firmware specifically tailored for pers
 
 ## UI Pages
 
-The home screen is a carousel of pages navigated with LEFT/RIGHT. Press ENTER to activate a page, CANCEL to return to the carousel.
+The device starts on the Home page. All other pages are opened from there, either directly from one of its panels or through the menu.
+
+- **Joystick**: move the selection, **ENTER** opens it
+- **CANCEL**: up one level; on the Home page it opens the menu
+- **Hold CANCEL** (1 s): back to Home from anywhere (except while the composer holds text, so a draft is never lost)
+- **Hold ENTER** (1 s): quick actions from any page except the composer: mute, GPS, signal probe, send advert, power off
 
 ### Home
 
-Info dashboard shown directly in the carousel (no click needed). Displays node name, full date/time, battery voltage and percentage, unread message count, GPS status, and BT connection status. Shows BLE pairing PIN when waiting for pairing.
+Four panels: **Messages** (unread count, the two conversations that last received something, with the age of that message), **Signals** (up to four repeaters, best first, with RX/TX bars and age), **Position** (GPS satellites, speed and heading, Bluetooth state or the pairing PIN) and **Weather** (current weather, or an alert covering your position; node name and date in builds without weather). Clock, mute and battery are in the top left corner. The joystick moves between the panels and ENTER opens the page behind the selected one.
+
+### Menu
+
+Messages (Chats, Quick messages), Mesh nodes (Contacts, Signals, Nearby scan, Recently heard, Send advert), Weather, Location (GPS, Navigation), Radio (Radio status, Packet log), Settings and Power off (asks first). The date is shown in its header.
 
 ### Messages
 
@@ -112,39 +121,25 @@ Toggle options: GMT offset (LEFT/RIGHT to adjust -12 to +14, applies to clock an
 
 Affected timings: sweep interval, best/non-best repeater refresh, prune age, fail retry, and probe stale threshold. In drive mode, stale repeaters are pruned at 75s instead of 5 minutes, and new repeaters are discovered in 7.5s sweeps.
 
-### Advert
-
-Press ENTER to broadcast a mesh advertisement.
-
-### Hibernate
-
-Power off the device.
-
 ## Button Shortcuts
 
 | Action | What it does |
 |--------|-------------|
-| Double-click CANCEL | Signal probe — scans for nearby repeaters and pings each one |
-| Triple-click CANCEL | Toggle buzzer mute |
-| Long-press any button (first 8s after boot) | Enter CLI rescue mode |
+| Hold CANCEL | Home |
+| Hold ENTER | Quick actions |
+| Long-press the joystick, any direction or ENTER (first 8s after boot) | Enter CLI rescue mode |
 
 ## Status Bar
 
-Always-visible top bar with three zones:
+Top bar of the menu and of most pages other than Home:
 
 - **Left zone**: HH:MM clock, GPS satellite icon (bold filled satellite with count when on, outlined/hollow satellite when off), envelope icon (closed with unread count, or open outline when no unread), speed/compass heading (auto-shown when moving)
 - **Right zone**: vertical battery icon (or voltage text if enabled), mute icon (when buzzer is off), signal indicators (when enabled — fades after 5 minutes of inactivity; shows bar stubs with horizontal dash when no signal data):
   - **RX (▼)**: Shows how well you hear nearby repeaters. Builds up a picture over time as packets arrive — the reading smooths out rather than jumping on every packet. Always shows the most recently heard repeater.
   - **TX (▲)**: Shows how well repeaters hear you. The device automatically pings repeaters it hears to measure this. Shows `?` while waiting for a response, red `X` if the ping failed, green bars when successful.
   - **Arrow blink**: The ▼ and ▲ arrows blink green briefly when a packet is received or sent.
-  - **Signal probe**: Double-click CANCEL to do a full scan for nearby repeaters and ping each one. Also runs automatically if no packets have been heard for 5 minutes (or sooner in motion mode).
+  - **Signal probe**: Choose "Signal probe" in the quick actions (hold ENTER), or press ENTER on an empty Signals page, to do a full scan for nearby repeaters and ping each one. Also runs automatically if no packets have been heard for 5 minutes (or sooner in motion mode).
   - **Periodic discovery**: In motion mode, a discovery sweep runs every 120s (normal) / 60s (bike) / 30s (drive) to find new repeaters entering range, even when existing signals are still fresh.
-
-**Interactive status bar** (UP from any page or the carousel):
-- LEFT/RIGHT to select elements, ENTER to activate, CANCEL to return
-- **Clock** → opens Settings page; **GPS icon** → toggles GPS on/off; **Envelope** → opens Messages; **Speed** → opens Navigation; **Signal bars** → opens Signals; **Mute icon** → toggles buzzer; **Battery** → toggles voltage display
-- Activating a page from the status bar remembers your previous location — pressing CANCEL from the launched page returns you to where you were, not the carousel
-- The active element is indicated by an underline at the bottom of the status bar
 
 ## Companion App Sync
 
