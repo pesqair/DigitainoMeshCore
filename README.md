@@ -10,64 +10,69 @@ This is a customized version of MeshCore firmware specifically tailored for pers
 
 ## UI Pages
 
-The home screen is a carousel of pages navigated with LEFT/RIGHT. Press ENTER to activate a page, CANCEL to return to the carousel.
+The device starts on the Home page. All other pages are opened from there, either directly from one of its panels or through the menu.
+
+- **Joystick**: move the selection, **ENTER** opens it
+- **CANCEL**: up one level; on the Home page it opens the menu
+- **Hold CANCEL** (1 s): back to Home from anywhere (except while the keyboard holds text, so a draft is never lost)
+- **Hold ENTER** (1 s): quick actions from any page except the keyboard: mute, GPS, signal probe, send advert, power off
 
 ### Home
 
-Info dashboard shown directly in the carousel (no click needed). Displays node name, full date/time, battery voltage and percentage, unread message count, GPS status, and BT connection status. Shows BLE pairing PIN when waiting for pairing.
+Four panels: **Messages** (unread count, the two conversations that last received something, with the age of that message), **Signals** (up to four repeaters, best first, with RX/TX bars and age), **Position** (GPS satellites, speed and heading, Bluetooth state or the pairing PIN) and **Weather** (current weather, or an alert covering your position; node name and date in builds without weather). Clock, mute and battery are in the top left corner. The joystick moves between the panels and ENTER opens the page behind the selected one.
+
+### Menu
+
+Messages, Mesh nodes (Contacts, Signals, Nearby scan, Recently heard, Send advert), Weather, Location (GPS, Navigation), Radio (Radio status, Packet log), Settings and Power off (asks first). The date is shown in its header.
 
 ### Messages
 
-Scrollable message log with channel filtering (LEFT/RIGHT to cycle filters). Messages are displayed oldest-at-top / newest-at-bottom. In channel-specific views, the redundant channel name is omitted from each line to save space. Delivery status, repeat counts, and last-hop hash prefixes are shown. Prefix stays fixed while message text scrolls horizontally on selection. A dim `...` hint appears at the bottom when on the last message to indicate compose is below.
+The conversations found in the message log (the last 16 messages): one per channel and one per person, newest activity first, with unread count and age. ENTER opens one, `+ New message` picks a channel or a person first (LEFT/RIGHT switches between the two lists). If two contacts have the same name, the start of their public key is shown before it.
 
-**Quick-Send Compose** (DOWN past last message, or UP dismisses back):
-- In a filtered channel/DM tab: opens an overlay with `[Keyboard]` (full compose) and preset quick messages for one-tap sending
-- In the "All" tab: opens a Channel/DM chooser, then proceeds to channel or contact selection and compose
-- After sending, the message list scrolls to the latest message and returns to the matching filter tab
+**Chat**: the messages, oldest first, word-wrapped. LEFT/RIGHT goes to the previous/next conversation. Marks: `<XX>` received via repeater XX, `(D)` delivered, `(N)` N repeats heard, `(-)` sent and nothing confirmed yet. ENTER on a message offers:
+- **Reply**, or **Reply privately** to the sender of a channel message who is in the contacts
+- **Details**: time, sender and recipient, each hop, signal, delivery and the repeaters heard. ENTER on a repeater searches the path to it
+- **Resend**, for an own message that was neither delivered nor repeated
 
-**Message Detail** (ENTER on a message):
-- Full word-wrapped text (up to 160 characters), timestamp, sender/recipient, hop count
-- Signal info (RSSI and SNR) for received messages
-- Path chain with per-repeater selection (LEFT/RIGHT to highlight individual hops)
-- Sent message tracking: repeat count, heard-by repeater list with per-repeater signal
-- DM delivery receipts (Delivered / Pending)
-- Reply options: Reply on channel, Reply DM, or Resend
+**Reply**: type a message, send a quick reply with one press, or send the GPS position (asks first).
 
-### Quick Msg
+**Keyboard**: holding a direction repeats it. CANCEL asks before it discards text.
 
-Preset quick messages loaded from `/presets.txt` on the device filesystem (one per line). Includes options to compose custom messages, reply DM, send GPS coordinates, and send to channels. Presets can be added, edited, and deleted from the menu.
+**Quick replies**: up to seven, added, edited and deleted under `Manage quick replies` at the end of the reply list.
 
 ### Contacts
 
-Contact list sorted by most recently heard, with favorites shown first (marked with `*`). Filter by type using LEFT/RIGHT: All, Contacts, or Repeaters.
+Favorites first (marked with `*`), then the most recently heard; with more than 64 contacts the first 64 in that order. LEFT/RIGHT changes the filter: All, People or Repeaters.
 
-Each contact shows hash prefix (`<XX>`), name, type suffix (`[D]`irect, `[N]` hops, `[R:D]` repeater direct, `[R:N]` repeater hops, `[Rm]` room, `[S]` sensor), and last-heard age.
+Each row shows the name (for anything but people after the first byte of the public key), the type and hops (`D` direct, `2` hops, `?` unknown, `RD`/`R2`/`R?` for a repeater, `Rm` room, `S` sensor) and the age, or `--` while the clock is not set or if it was never heard.
 
-**Contact Actions** (ENTER on a contact):
-- **Chat nodes**: Send DM, Find Path, Telemetry, Send GPS, Request Location, Navigate
-- **Repeaters**: Ping, Find Path, Telemetry, Status, Navigate (if GPS available)
-- **Sensors**: Find Path, Telemetry, Navigate (if GPS available)
-- Cached info displayed below actions: last heard, path/signal, battery, temperature, uptime
+ENTER opens the contact's card, with its actions and below them what is known about it (last heard, path and signal, battery, temperature, uptime):
+- **People**: Message, Find path, Telemetry, Send location (asks first), Ask location
+- **Repeaters**: Ping, Find path, Telemetry, Status
+- **Rooms and sensors**: Find path, Telemetry
+- **Navigate**, if the position is known
 
-**Ping Repeater**: Sends a trace packet to a repeater and measures round-trip time, signal strength in both directions (how well the repeater heard you, and how well you heard the repeater). Available for repeater-type contacts in both Contacts and Nearby views.
+**Ping** measures the round-trip time and the signal strength in both directions (how well the repeater heard you, and how well you heard the repeater).
 
-All async operations (path discovery, telemetry, status, ping, location requests) show a waiting state with timeout.
+Requests show a waiting page, then the answer. CANCEL goes back to the card, also while waiting; without an answer the page closes by itself. ENTER closes an answer too, except that on a received location it navigates there.
 
-### Recent
+### Recently heard
 
-List of recently heard nodes with names and time since last heard.
+The last 16 nodes that sent an advert, with the time since then. ENTER opens the card of the node; if it is not in the contacts, that only shows when it was heard.
 
 ### Signals
 
-Dedicated view of all tracked repeater signal entries, sorted by most recently heard (youngest at top). Each row shows the repeater hex ID, RX signal bars (▼) and TX signal bars (▲) using the same visual style as the status bar, packet counts (rx/tx, matching bar order), and age. Columns are fixed-width so entries stay aligned regardless of missing data. TX column shows green bars when ping succeeded, red `X` when failed, or flashing `?` when a ping is in flight (steady `?` when idle/unknown).
+The repeaters heard, best first: links that work in both directions, then the strongest. Each row shows the first byte of the repeater's ID, RX (▼) and TX (▲) signal bars, packet counts (rx/tx) and age. In the TX column `X` means that the ping failed, a flashing `?` that one is in flight, and a steady `?` that nothing is known. A dot marks a watched repeater. The line at the bottom has the exact values of the selected repeater: SNR in both directions and round-trip time. While this page is open, the status bar shows the noise floor (`NF-118`, in dBm) instead of the best repeater.
 
-**Actions** (ENTER on a signal entry):
-- **Ping**: Queue an immediate ping to the repeater (clears previous TX data)
-- **Delete**: Remove the signal entry from the list
+ENTER on a repeater opens its card, with its name if exactly one contact matches:
+- **Ping**: queue a ping to the repeater now (clears previous TX data)
+- **Watch** / **Unwatch**: alert when the repeater goes silent or no longer hears you
+- **Probe all**: start a signal probe (see Status Bar)
+- **Delete**: remove the repeater from the list and stop watching it (asks first)
 
-Detail view shows repeater name (if in contacts), RX/TX SNR in dB, packet counts, RTT, and age. Scrollable with UP/DOWN to see all details.
+ENTER on the empty page starts a probe.
 
-Signal data is kept fresh by a priority-based refresh sweep every 60 seconds: the best repeater (bidirectional, strongest signal) is re-pinged first if stale (>60s), then remaining entries are refreshed if stale (>120s) or previously failed. The best repeater goes first in the ping queue so if it fails, the next-best is tried immediately. Ping responses update both TX and RX signal data. New signal entries are suppressed while a ping is in flight to prevent reply routing from creating spurious entries. Signal entries persist across message sends and probes — new data merges into existing entries rather than replacing them. Manual pings from the detail view show a visible alert with round-trip time or failure status.
+Signal data is kept fresh by a priority-based refresh sweep every 60 seconds: the best repeater (bidirectional, strongest signal) is re-pinged first if stale (>60s), then remaining entries are refreshed if stale (>120s) or previously failed. The best repeater goes first in the ping queue so if it fails, the next-best is tried immediately. Ping responses update both TX and RX signal data. New signal entries are suppressed while a ping is in flight to prevent reply routing from creating spurious entries. Signal entries persist across message sends and probes — new data merges into existing entries rather than replacing them. A repeater that is not in the contacts can't be pinged: the TX value from a probe is shown for five minutes. Manual pings from the card show a visible alert with round-trip time or failure status.
 
 ### Packets
 
@@ -77,24 +82,35 @@ Raw packet log showing packet type, first hop, RSSI, SNR, and age. Press ENTER f
 
 Displays current radio configuration: frequency, spreading factor, bandwidth, coding rate, TX power, and noise floor.
 
-### Nearby
+### Nearby scan
 
-Active discovery of nearby repeaters and sensors. Press ENTER to scan; results appear within 8 seconds. Shows discovered nodes with hash prefix, name (or `<XX> ???` if unknown), and SNR.
+Active discovery of repeaters and sensors in range. ENTER on the first row scans for 8 seconds, or scans again. The results show the first byte of the public key, the name (or `unknown`) and the SNR.
 
-ENTER on a result opens the action menu (same as Contacts) if the node is in the contact database. Press RIGHT to rescan at any time.
+ENTER on a result opens its card: RX (how well we hear it), TX (how well it heard us), RSSI, hops and type, and for a node in the contacts also the actions of its contact card. Only one scan or signal probe can run at a time.
 
 ### GPS
 
-GPS status display: on/off state, fix status, satellite count, position, and altitude. Press ENTER to toggle GPS on/off.
+Shows whether the GPS is on, whether it has a fix (or how old the last one is), the satellites, position and altitude (feet), and while moving also speed and heading. With a GPS period set, the header shows it and whether the GPS is active or asleep; `Switch off` means that the GPS is on but the hardware switch of the board is off.
+
+The number of satellites, speed and heading are only shown with a current fix, one that is at most 3 seconds old.
+
+ENTER, or any direction of the joystick, opens the actions:
+- **Get one fix now** (after `set ui.gps_action once`, while the GPS is off or asleep): takes a single fix without changing whether the GPS is on. The header shows `One fix` while a GPS that is otherwise off does that
+- **Turn GPS on** / **Turn GPS off**: saved
+- **Navigation**: the page below
 
 ### Navigation
 
-Full-screen compass rose with heading arrow and 16-point cardinal direction. Displays speed/max speed (mph), altitude (feet), satellite count, and odometer.
+A compass, with an arrow in the direction we are moving (above 2 mph), next to speed (mph) and 16-point heading, maximum speed, trip distance and altitude (feet). Maximum speed and trip count while the GPS is awake and has a current fix (so not between the fixes when a GPS period is set), whichever page is open and also with the display off, until they are reset or the device restarts. They start above 2 mph, so that the drift of a GPS lying still is not counted. When the fix comes back after a gap, the straight line across it is added.
 
-**Waypoint navigation**: When a waypoint is set (from a contact location request or the Navigate action), shows target name, distance, bearing arrow, and ETA based on velocity made good.
+**Waypoint navigation**: "Navigate" on a contact's card, or ENTER on a location a contact has sent, sets a waypoint. Its name is shown in the header and a small ring on the compass marks its direction. The first line has the distance and the time to go at the speed we are getting closer, or the direction while we are not. Without a current fix, the page shows the distance and direction from the last position, and how old that is. CANCEL returns to the card, or to the location that was received.
 
-- UP: Toggle screen lock (keeps display on)
-- DOWN: Clear waypoint / reset trip (max speed and odometer)
+ENTER, or any direction of the joystick, opens the actions:
+- **Turn GPS on**, if it is off. After `set ui.gps_action once`, the same GPS actions as on the GPS page
+- **Keep screen on**: while this page is open. Off again after leaving it for anything but GPS details or the quick actions.
+- **Clear waypoint**
+- **Reset trip**: maximum speed and trip distance (asks first)
+- **GPS details**: the page above
 
 ### Sensors
 
@@ -112,39 +128,25 @@ Toggle options: GMT offset (LEFT/RIGHT to adjust -12 to +14, applies to clock an
 
 Affected timings: sweep interval, best/non-best repeater refresh, prune age, fail retry, and probe stale threshold. In drive mode, stale repeaters are pruned at 75s instead of 5 minutes, and new repeaters are discovered in 7.5s sweeps.
 
-### Advert
-
-Press ENTER to broadcast a mesh advertisement.
-
-### Hibernate
-
-Power off the device.
-
 ## Button Shortcuts
 
 | Action | What it does |
 |--------|-------------|
-| Double-click CANCEL | Signal probe — scans for nearby repeaters and pings each one |
-| Triple-click CANCEL | Toggle buzzer mute |
-| Long-press any button (first 8s after boot) | Enter CLI rescue mode |
+| Hold CANCEL | Home |
+| Hold ENTER | Quick actions |
+| Long-press the joystick, any direction or ENTER (first 8s after boot) | Enter CLI rescue mode |
 
 ## Status Bar
 
-Always-visible top bar with three zones:
+Top bar of the menu and of most pages other than Home:
 
-- **Left zone**: HH:MM clock, GPS satellite icon (bold filled satellite with count when on, outlined/hollow satellite when off), envelope icon (closed with unread count, or open outline when no unread), speed/compass heading (auto-shown when moving)
+- **Left zone**: HH:MM clock, GPS satellite icon (bold filled satellite with count when on, outlined/hollow satellite when off), envelope icon (closed with unread count, or open outline when no unread), speed/compass heading (auto-shown when moving). The GPS and Navigation pages show satellites and speed themselves, so there the bar leaves them out.
 - **Right zone**: vertical battery icon (or voltage text if enabled), mute icon (when buzzer is off), signal indicators (when enabled — fades after 5 minutes of inactivity; shows bar stubs with horizontal dash when no signal data):
   - **RX (▼)**: Shows how well you hear nearby repeaters. Builds up a picture over time as packets arrive — the reading smooths out rather than jumping on every packet. Always shows the most recently heard repeater.
   - **TX (▲)**: Shows how well repeaters hear you. The device automatically pings repeaters it hears to measure this. Shows `?` while waiting for a response, red `X` if the ping failed, green bars when successful.
   - **Arrow blink**: The ▼ and ▲ arrows blink green briefly when a packet is received or sent.
-  - **Signal probe**: Double-click CANCEL to do a full scan for nearby repeaters and ping each one. Also runs automatically if no packets have been heard for 5 minutes (or sooner in motion mode).
+  - **Signal probe**: Choose "Signal probe" in the quick actions (hold ENTER), or "Probe all" on a repeater's card, or press ENTER on an empty Signals page, to send one request that every repeater in range answers within a few seconds. Each one is listed with how well we hear it and how well it heard us, also if it is not in the contacts. No pings are needed. Repeaters limit how often they answer (by default four times in two minutes). Also runs automatically if no packets have been heard for 5 minutes (or sooner in motion mode).
   - **Periodic discovery**: In motion mode, a discovery sweep runs every 120s (normal) / 60s (bike) / 30s (drive) to find new repeaters entering range, even when existing signals are still fresh.
-
-**Interactive status bar** (UP from any page or the carousel):
-- LEFT/RIGHT to select elements, ENTER to activate, CANCEL to return
-- **Clock** → opens Settings page; **GPS icon** → toggles GPS on/off; **Envelope** → opens Messages; **Speed** → opens Navigation; **Signal bars** → opens Signals; **Mute icon** → toggles buzzer; **Battery** → toggles voltage display
-- Activating a page from the status bar remembers your previous location — pressing CANCEL from the launched page returns you to where you were, not the carousel
-- The active element is indicated by an underline at the bottom of the status bar
 
 ## Companion App Sync
 
@@ -181,7 +183,7 @@ Flash output: `.pio/build/WioTrackerL1_companion_radio_ble/firmware.zip`
 
 ## Configuration
 
-Create `/presets.txt` on the device's internal filesystem (one message per line) to customize quick message presets.
+The quick replies are stored in `/presets.txt` on the device's internal filesystem, one per line (seven lines, up to 47 bytes each; a blank line is an empty slot).
 
 ## License
 

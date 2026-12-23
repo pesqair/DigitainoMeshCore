@@ -27,7 +27,11 @@ EnvironmentSensorManager sensors = EnvironmentSensorManager();
   MomentaryButton joystick_right(JOYSTICK_RIGHT, 1000, true, false, false);
   MomentaryButton joystick_up(JOYSTICK_UP, 1000, true, false, false);
   MomentaryButton joystick_down(JOYSTICK_DOWN, 1000, true, false, false);
+#if DIGITAINO_UI
+  MomentaryButton back_btn(PIN_BACK_BTN, 1000, true, false, false);   // no multi-click, so no click delay
+#else
   MomentaryButton back_btn(PIN_BACK_BTN, 1000, true, false, true);
+#endif
   UITask ui_task(&board, &display);
 #endif
 

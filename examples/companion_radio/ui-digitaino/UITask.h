@@ -20,11 +20,23 @@
 #endif
 
 #include "../DigitainoUI.h"
+#include "MessageLog.h"
 #if MESHWX_WEATHER
   #include "../MeshWXClient.h"
 #endif
 #include <helpers/ContactInfo.h>
 #include <helpers/BaseChatMesh.h>
+
+class MessagesScreen;
+class NodesScreen;
+class LocationScreen;
+
+// What the status bar leaves to the page below it
+enum StatusBarFlags : uint8_t {
+  STATUS_NOISE_FLOOR = 1,   // the repeaters: show the noise floor instead of the best one
+  STATUS_NO_GPS = 2,        // GPS state and satellites
+  STATUS_NO_SPEED = 4,      // speed and heading
+};
 
 class UITask : public DigitainoUI {
   DisplayDriver* _display;
@@ -40,7 +52,6 @@ class UITask : public DigitainoUI {
   char _alert[80];
   unsigned long _alert_expiry;
   int _msgcount;
-  int _unread_ui = 0;  // UI-only unread counter, cleared when Messages page is viewed
   unsigned long ui_started_at, next_batt_chck;
   int next_backlight_btn_check = 0;
 #ifdef PIN_STATUS_LED
@@ -54,12 +65,16 @@ class UITask : public DigitainoUI {
 #endif
 
   UIScreen* splash;
-  UIScreen* home;
-  UIScreen* msg_preview;
-  UIScreen* compose;
-  UIScreen* contact_select;
-  UIScreen* channel_select;
+  UIScreen* dashboard;     // the home page
+  UIScreen* menu;          // main menu and quick actions
+  UIScreen* home;          // all other pages (HomeScreen)
+  MessagesScreen* messages;
+  NodesScreen* nodes = NULL;   // the mesh can call before begin()
+#if ENV_INCLUDE_GPS == 1
+  LocationScreen* location = NULL;
+#endif
   UIScreen* curr;
+  UIScreen* _page_return;  // where Back from a page's top level goes: dashboard or menu
 
   void userLedHandler();
 
@@ -68,10 +83,16 @@ class UITask : public DigitainoUI {
   char handleLongPress(char c);
   char handleDoubleClick(char c);
   char handleTripleClick(char c);
-  void startSignalProbe(bool manual = true);
+  void openQuickActions();
+  void leavePage();
 
+  friend class MenuScreen;
   void setCurrScreen(UIScreen* c);
-  void newMsg(uint8_t path_len, const char* from_name, const char* text, int channel_idx, const uint8_t* path);
+  unsigned long _enter_guard_start = 0;
+  uint8_t _held_dir = 0;             // KEY_* of the direction being held on the keyboard
+  unsigned long _next_repeat = 0;
+  char repeatDirection();
+  void newMsg(uint8_t path_len, const char* from_name, const char* text, int channel_idx, const uint8_t* path, const uint8_t* contact_key);
   bool shouldBeep() const;
 
 public:
@@ -82,45 +103,16 @@ public:
     curr = NULL;
     _msg_log_count = 0;
     _msg_log_next = 0;
-    _preset_pending = false;
-    _preset_add_mode = false;
-    _pending_preset[0] = '\0';
   }
   // Same signature as the stock UIs, so main.cpp can start any of them. This UI talks to the
   // global the_mesh (MyMesh) directly, because it needs far more than BaseChatMesh offers.
   void begin(DisplayDriver* display, SensorManager* sensors, NodePrefs* node_prefs, MultiSerialInterface* serial,
              BaseChatMesh* mesh, uint32_t ble_pin, const char* ver, const char* build_date);
 
-  struct MessageLogEntry {
-    uint32_t timestamp;
-    char origin[24];
-    char text[164];
-    bool is_sent;
-    uint8_t path_len;     // hops: 0=direct/self, 0xFF=DM, else=flood hops
-    uint8_t path_hash_size;   // 1, 2, or 3 bytes per hop hash in path[]
-    int channel_idx;      // >=0 = channel msg (reply on this channel), -1 = DM
-    char contact_name[24]; // for DM: sender name to reply to
-    uint8_t path[MAX_PATH_SIZE]; // repeater hashes (hop_i at offset i*path_hash_size, hash_size bytes each)
-    int16_t rssi;             // RSSI at receive time (0 = not recorded)
-    int8_t  snr_x4;           // SNR * 4 at receive time (0.25 dB resolution)
-    // Sent message repeat tracking
-    uint8_t packet_hash[MAX_HASH_SIZE]; // for matching RX packets against sent messages
-    uint8_t heard_repeats;    // count of heard retransmissions
-    int16_t repeat_rssi;      // RSSI of most recent repeat heard
-    int8_t  repeat_snr_x4;    // SNR*4 of most recent repeat heard
-    uint8_t repeat_path[MAX_PATH_SIZE]; // unique repeater hashes (entry_i at offset i*repeat_path_hash_size)
-    uint8_t repeat_path_hash_size; // 1, 2, or 3 bytes per entry in repeat_path[]
-    int16_t repeat_path_rssi[MAX_PATH_SIZE]; // per-repeater RSSI
-    int8_t  repeat_path_snr_x4[MAX_PATH_SIZE]; // per-repeater SNR*4
-    uint8_t repeat_path_len;  // count of unique repeaters heard
-    uint8_t tx_count;         // number of times this message was transmitted
-    uint32_t expected_ack;    // ACK hash for delivery tracking (DMs only)
-    bool delivered;           // true when delivery ACK received
-  };
-  #define MSG_LOG_SIZE 16
   MessageLogEntry _msg_log[MSG_LOG_SIZE];
   int _msg_log_count;
   int _msg_log_next;
+  uint32_t _msg_serial = 0;   // of the newest message
 
   // Packet log (circular buffer)
   struct PacketLogEntry {
@@ -141,35 +133,48 @@ public:
   int _pkt_log_next = 0;
   void logPacket(uint8_t payload_type, uint8_t path_len, const uint8_t* path, int16_t rssi, int8_t snr_x4, uint8_t route_type = 0, uint8_t payload_len = 0) override;
 
-  // Pending preset for Channel/DM target selection
-  char _pending_preset[80];
-  bool _preset_pending;
-  bool _preset_add_mode;  // true = compose will save as preset instead of sending
+  void gotoDashboard();
+  void gotoMenu(bool keep_position);
+  void openPage(uint8_t page, UIScreen* from);
+  void closePage();
+  void guardEnter() { _enter_guard_start = millis(); }   // ignore Enter for a moment
+  void refresh() { _next_refresh = 0; }   // draw again now
 
-  void gotoHomeScreen() { setCurrScreen(home); }
-  void gotoMessagesScreen();
-  void gotoMessagesScreenFiltered(int channel_idx, const char* dm_name);
-  void gotoComposeScreen();
-  void gotoContactSelect(bool gps_mode = false);
-  void gotoChannelSelect();
-  void startDMCompose(const ContactInfo& contact, const char* prefill_text = NULL);
-  void startChannelCompose(int channel_idx, const char* channel_name, const char* prefill_text = NULL);
-  void sendGPSDM(const ContactInfo& contact);
-  void sendPresetToChannel(int channel_idx);
-  void sendPresetDM(const ContactInfo& contact);
-  void addToMsgLog(const char* origin, const char* text, bool is_sent, uint8_t path_len = 0, int channel_idx = -1, const char* contact_name = NULL, const uint8_t* path = NULL, const uint8_t* packet_hash = NULL, uint32_t expected_ack = 0);
-  void updateMsgLogRetry(const char* text, const char* contact_name, const uint8_t* packet_hash, uint32_t expected_ack) override;
+  // Mesh nodes (list: a NodesScreen::View), and what it needs from the other screens
+  void openNodes(uint8_t list, UIScreen* from);
+  void backToNodes();          // from Messages opened on a contact's card
+  void backToMessages();       // from a path search
+  void openLocation(uint8_t page, UIScreen* from);   // a LocationPage
+  void navigateTo(float lat, float lon, const char* name);
+  void postponeAutoPing();
+
+  // Messages, and what it needs from the other screens
+  void openMessages(UIScreen* from);
+  void showMessages();
+  void replyTo(const ContactInfo& contact);
+  void askLocation(const ContactInfo& contact);
+  void showPathSearch(const ContactInfo& contact, uint32_t est_timeout);
+  // True while something in it is animated. flags: StatusBarFlags
+  bool drawStatusBar(DisplayDriver& display, uint8_t flags = 0);
+  int32_t tzSecs() const;
+  int sortedPeople(uint16_t* out, int max);     // chat contacts in the order of the Contacts list
+  ConvLog msgLog();
+  void markRead(const ConvId& conv);
+
+  void addToMsgLog(const char* origin, const char* text, bool is_sent, uint8_t path_len = 0, int channel_idx = -1, const char* contact_name = NULL, const uint8_t* path = NULL, const uint8_t* packet_hash = NULL, uint32_t expected_ack = 0, const uint8_t* contact_key = NULL) override;
+  void updateMsgLogRetry(const char* text, const char* contact_name, const uint8_t* packet_hash, uint32_t expected_ack, const uint8_t* contact_key) override;
   void onAckReceived(uint32_t ack_hash, int16_t rssi = 0, int8_t snr_x4 = 0) override;
   void matchRxPacket(const uint8_t* packet_hash, uint8_t path_len, const uint8_t* path, int16_t rssi, int8_t snr_x4) override;
   void onPathUpdated(const ContactInfo& contact, int16_t rssi, int8_t snr_x4) override;
   void onTelemetryResponse(const ContactInfo& contact, float voltage, float temperature, float gps_lat = 0, float gps_lon = 0) override;
   void onStatusResponse(const ContactInfo& contact, uint32_t uptime_secs, uint16_t batt_mv) override;
   void onPingResponse(uint32_t latency_ms, float snr_there, float snr_back) override;
-  void onDiscoverResponse(uint8_t node_type, int8_t snr_x4, int16_t rssi, uint8_t path_len, const uint8_t* pub_key, uint8_t pub_key_len) override;
+  void onDiscoverResponse(uint8_t node_type, int8_t rx_snr_x4, int8_t tx_snr_x4, int16_t rssi, uint8_t path_len, const uint8_t* pub_key, uint8_t pub_key_len) override;
   void showAlert(const char* text, int duration_millis);
+  bool canPing(const SignalEntry& se) const;   // false: not in the contacts
+  bool setKnownWatched(const uint8_t* hash, uint8_t len, bool on);
   bool setWatchedSignal(const SignalEntry& se, bool on);  // repeater watch toggle (persisted)
-  int  getMsgCount() const { return _unread_ui; }
-  void clearUnread() { _unread_ui = 0; }
+  int  getMsgCount();   // unread messages in the log
   bool hasDisplay() const { return _display != NULL; }
   bool isButtonPressed() const;
 
@@ -182,10 +187,14 @@ public:
 #endif
   }
 
+  bool startSignalProbe(bool manual = true);   // false: refused
+  void sendAdvert();
   void toggleBuzzer();
+  bool hasGPS();
   bool getGPSState();
   void toggleGPS();
-  void triggerGPS();
+  void setGPS(bool on);        // saved. Also ends or outlives a single fix that is being taken
+  bool triggerGPS();
 
 #if MESHWX_WEATHER
   MeshWXClient _wx;              // weather from #meshwx, shown on the Weather page

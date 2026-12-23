@@ -75,9 +75,7 @@ bool MeshWXClient::addChannel() {
 }
 
 bool MeshWXClient::timeValid() const {
-  // The boards without an RTC chip boot at 2024-05-15 until GPS or the phone sets
-  // the clock, so only a date after this code was written counts as set.
-  return the_mesh.getRTCClock()->getCurrentTime() > 1767225600;   // 2026-01-01
+  return the_mesh.getRTCClock()->getCurrentTime() > CLOCK_SET_AFTER;
 }
 
 uint32_t MeshWXClient::nowMin() const {
