@@ -26,6 +26,13 @@ struct ContactInfo {
     return shared_secret;
   }
 
+  bool isEmptySlot() const {
+    for (int i = 0; i < PUB_KEY_SIZE; i++) {
+      if (id.pub_key[i] != 0) return false;
+    }
+    return true;
+  }
+
 private:
   mutable uint8_t shared_secret[PUB_KEY_SIZE];
 };
