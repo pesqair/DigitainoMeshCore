@@ -1612,9 +1612,9 @@ void MyMesh::handleCmdFrame(size_t len) {
         _serial->writeFrame(out_frame, 10);
         if (_ui && txt_type == TXT_TYPE_PLAIN) {  // don't clutter the device message log with CLI data
           if (attempt > 0) {
-            _ui->updateMsgLogRetry(text, recipient->name, _last_sent_hash, expected_ack);
+            _ui->updateMsgLogRetry(text, recipient->name, _last_sent_hash, expected_ack, recipient->id.pub_key);
           } else {
-            _ui->addToMsgLog("You", text, true, 0, -1, recipient->name, NULL, _last_sent_hash, expected_ack);
+            _ui->addToMsgLog("You", text, true, 0, -1, recipient->name, NULL, _last_sent_hash, expected_ack, recipient->id.pub_key);
           }
         }
       }

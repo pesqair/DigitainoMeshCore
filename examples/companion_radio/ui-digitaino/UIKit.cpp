@@ -41,9 +41,7 @@ void drawTextClipped(DisplayDriver& d, int x, int y, int max_chars, const char* 
   d.print(buf);
 }
 
-// Text from x to right_limit, with `right` right-aligned at the end of it. The
-// right text is capped at half the space so the left one always has room.
-static void drawSplitText(DisplayDriver& d, int x, int y, int right_limit, const char* text, const char* right) {
+void drawSplitText(DisplayDriver& d, int x, int y, int right_limit, const char* text, const char* right) {
   int limit = right_limit;
   if (hasText(right)) {
     int max_w = (right_limit - x) / 2;
@@ -72,7 +70,29 @@ void drawListRow(DisplayDriver& d, int row, bool selected, const char* text, con
     d.setCursor(0, y);
     d.print(">");
   }
-  drawSplitText(d, 8, y, 126, text, right);
+  // Alone, the text may use the last column too: 20 characters fit exactly
+  drawSplitText(d, 8, y, hasText(right) ? 126 : SCREEN_W, text, right);
+}
+
+void drawListScreen(DisplayDriver& d, const char* title, const char* header_right, const ListSource& src,
+                    const ListState& s, const char* empty_text) {
+  ListState list = s;
+  listClamp(list, src.count, LIST_ROWS);
+
+  char right[12] = "";
+  if (!header_right && src.count > 0) snprintf(right, sizeof(right), "%u/%u", list.sel + 1u, (unsigned)src.count);
+  drawHeader(d, title, header_right ? header_right : right);
+
+  if (src.count == 0) {
+    if (hasText(empty_text)) d.drawTextCentered(SCREEN_W / 2, LIST_Y + 15, empty_text);
+    return;
+  }
+  for (uint8_t row = 0; row < LIST_ROWS && list.top + row < src.count; row++) {
+    char text[32] = "";   // longer than a row, so cut text still gets its ellipsis
+    right[0] = 0;
+    src.row(src.ctx, list.top + row, text, sizeof(text), right, sizeof(right));
+    drawListRow(d, row, list.top + row == list.sel, text, right);
+  }
 }
 
 void listClamp(ListState& s, uint8_t count, uint8_t visible) {
@@ -114,11 +134,9 @@ static void drawButton(DisplayDriver& d, int mid_x, int y, const char* label, bo
   d.print(label);
 }
 
-void drawConfirm(DisplayDriver& d, const ConfirmState& s) {
+void drawConfirm(DisplayDriver& d, const ConfirmState& s, int y) {
   const char* q = s.question ? s.question : "";
-  // Just below the status bar and down to the end of the third list row, so it
-  // hides whole rows instead of cutting through one.
-  const int y = STATUS_BAR_H + 1, h = 38;
+  const int h = 38;
   d.setTextSize(1);
   int tw = d.getTextWidth(q);
   int w = tw + 12;
@@ -165,6 +183,20 @@ void formatAge(char* buf, size_t n, uint32_t age_s) {
   else { v = age_s / 86400; unit = 'd'; }
   if (v > 99) v = 99;
   snprintf(buf, n, "%u%c", (unsigned)v, unit);
+}
+
+void formatUnread(char* buf, size_t n, uint32_t unread) {
+  if (unread > 99) snprintf(buf, n, "99+");
+  else if (unread > 0) snprintf(buf, n, "%u", (unsigned)unread);
+  else if (n > 0) buf[0] = 0;
+}
+
+void formatUnreadAge(char* buf, size_t n, uint32_t unread, uint32_t age_s) {
+  char count[4], age[4];
+  formatAge(age, sizeof(age), age_s);
+  formatUnread(count, sizeof(count), unread);
+  if (count[0]) snprintf(buf, n, "%s %3s", count, age);
+  else snprintf(buf, n, "%s", age);
 }
 
 }  // namespace uikit

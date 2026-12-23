@@ -1,25 +1,11 @@
 #include <gtest/gtest.h>
-#include <stdlib.h>
-#include <filesystem>
 #include <string>
 #include "Dashboard.h"
-#include "FramebufferDisplay.h"
 #include "MenuTree.h"
+#include "Snapshot.h"
 #include "UIKit.h"
 
 using namespace uikit;
-
-// PNGs go to $UI_SNAPSHOT_DIR, or .pio/ui-snapshots (pio runs tests from the repo root)
-static void snapshot(const FramebufferDisplay& d, const char* name) {
-  const char* env = getenv("UI_SNAPSHOT_DIR");
-  std::filesystem::path dir = env && *env ? env : ".pio/ui-snapshots";
-  std::filesystem::create_directories(dir);
-  EXPECT_TRUE(d.writePng((dir / (std::string(name) + ".png")).string())) << name;
-  EXPECT_EQ(0, d.oob_writes) << name;
-}
-
-static const char K_UP = (char)KEY_UP, K_DOWN = (char)KEY_DOWN, K_LEFT = (char)KEY_LEFT, K_RIGHT = (char)KEY_RIGHT;
-static const char K_ENTER = (char)KEY_ENTER, K_BACK = (char)KEY_CANCEL;
 
 // ---- Dashboard ----
 
@@ -296,7 +282,9 @@ TEST(Menu, RootHeaderShowsCallersTextAndSubmenusTheirPosition) {
   renderMenu(without, s, CTX);
   EXPECT_FALSE(with.same(without));
 
+  press(s, K_DOWN, dated);    // Mesh nodes
   press(s, K_ENTER, dated);
+  EXPECT_EQ(1, s.depth);
   FramebufferDisplay sub_with, sub_without;
   renderMenu(sub_with, s, dated);
   renderMenu(sub_without, s, CTX);
@@ -331,6 +319,21 @@ TEST(Menu, SubmenuStartsAtTopAndBackRestoresParent) {
   EXPECT_EQ(ACT_NONE, r.action);
 }
 
+TEST(Menu, MessagesIsADirectAction) {
+  MenuState s;
+  menuInit(s, MENU_MAIN, CTX);
+  MenuResult r = press(s, K_ENTER, CTX);
+  EXPECT_EQ(MenuResult::ACTION, r.kind);
+  EXPECT_EQ(ACT_MESSAGES, r.action);
+  EXPECT_EQ(0, s.depth);
+  MenuContext read = CTX;
+  read.unread = 0;
+  FramebufferDisplay badge, none;
+  renderMenu(badge, s, CTX);
+  renderMenu(none, s, read);
+  EXPECT_FALSE(badge.same(none));
+}
+
 TEST(Menu, LeftAndRightDoNothing) {
   MenuState s;
   menuInit(s, MENU_MAIN, CTX);
@@ -362,7 +365,7 @@ static std::vector<int> walk(MenuRoot root, const MenuContext& ctx) {
 }
 
 TEST(Menu, EveryRowReturnsItsAction) {
-  std::vector<int> main = { ACT_MESSAGES, ACT_QUICK_MSG, ACT_CONTACTS, ACT_SIGNALS, ACT_NEARBY, ACT_RECENT, ACT_ADVERT,
+  std::vector<int> main = { ACT_MESSAGES, ACT_CONTACTS, ACT_SIGNALS, ACT_NEARBY, ACT_RECENT, ACT_ADVERT,
                             ACT_WEATHER, ACT_GPS, ACT_NAV, ACT_RADIO, ACT_PACKETS, ACT_SETTINGS, ACT_POWER_OFF };
   EXPECT_EQ(main, walk(MENU_MAIN, CTX));
 
@@ -373,7 +376,7 @@ TEST(Menu, EveryRowReturnsItsAction) {
 TEST(Menu, HiddenRowsAreSkipped) {
   MenuContext ctx = CTX;
   ctx.weather_available = false;
-  std::vector<int> expected = { ACT_MESSAGES, ACT_QUICK_MSG, ACT_CONTACTS, ACT_SIGNALS, ACT_NEARBY, ACT_RECENT, ACT_ADVERT,
+  std::vector<int> expected = { ACT_MESSAGES, ACT_CONTACTS, ACT_SIGNALS, ACT_NEARBY, ACT_RECENT, ACT_ADVERT,
                                 ACT_GPS, ACT_NAV, ACT_RADIO, ACT_PACKETS, ACT_SETTINGS, ACT_POWER_OFF };
   EXPECT_EQ(expected, walk(MENU_MAIN, ctx));
 }

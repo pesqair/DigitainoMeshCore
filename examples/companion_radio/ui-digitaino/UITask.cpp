@@ -7,6 +7,8 @@
 #include "target.h"
 #include "Dashboard.h"
 #include "MenuTree.h"
+#include "MessagesUI.h"
+#include "QuickReplies.h"
 
 #if !UI_HAS_JOYSTICK
   #error "ui-digitaino needs a joystick (UI_HAS_JOYSTICK=1): its screens ignore NEXT/PREV/SELECT"
@@ -23,124 +25,13 @@
 #define LONG_PRESS_MILLIS   1200
 #define RESCUE_WINDOW_MILLIS  8000   // after startup, a long press on the joystick enters CLI rescue
 #define ENTER_GUARD_MILLIS     350   // after a screen change, so a double-tap can't act on the new screen
+#define KEY_REPEAT_DELAY_MILLIS  600   // holding a direction on the keyboard
+#define KEY_REPEAT_MILLIS        150
 #define TOP_BAR_H           14   // height of always-visible top bar
 
 #ifndef UI_RECENT_LIST_SIZE
   #define UI_RECENT_LIST_SIZE 4
 #endif
-
-#ifndef PRESET_MSG_COUNT
-  #define PRESET_MSG_COUNT 8
-#endif
-#ifndef PRESET_MSG_1
-  #define PRESET_MSG_1 "OK"
-#endif
-#ifndef PRESET_MSG_2
-  #define PRESET_MSG_2 "Help!"
-#endif
-#ifndef PRESET_MSG_3
-  #define PRESET_MSG_3 "On my way"
-#endif
-#ifndef PRESET_MSG_4
-  #define PRESET_MSG_4 "At destination"
-#endif
-#ifndef PRESET_MSG_5
-  #define PRESET_MSG_5 "Yes"
-#endif
-#ifndef PRESET_MSG_6
-  #define PRESET_MSG_6 "No"
-#endif
-#ifndef PRESET_MSG_7
-  #define PRESET_MSG_7 "SOS Emergency"
-#endif
-#ifndef PRESET_MSG_8
-  #define PRESET_MSG_8 ""
-#endif
-#define PRESET_GPS_INDEX 7
-
-// Runtime preset storage - loaded from /presets.txt or compile-time defaults
-#define PRESET_MAX_LEN 48
-static char preset_buf[PRESET_MSG_COUNT][PRESET_MAX_LEN];
-static const char* preset_defaults[PRESET_MSG_COUNT] = {
-  PRESET_MSG_1, PRESET_MSG_2, PRESET_MSG_3, PRESET_MSG_4,
-  PRESET_MSG_5, PRESET_MSG_6, PRESET_MSG_7, PRESET_MSG_8
-};
-static const char* preset_messages[PRESET_MSG_COUNT];
-
-// First empty slot for a new preset text (never the GPS slot), or -1 if full
-static int findFreePresetSlot() {
-  for (int i = 0; i < PRESET_MSG_COUNT; i++) {
-    if (i != PRESET_GPS_INDEX && preset_buf[i][0] == '\0') return i;
-  }
-  return -1;
-}
-
-static void loadPresetsFromFile() {
-  // Initialize with compile-time defaults
-  for (int i = 0; i < PRESET_MSG_COUNT; i++) {
-    strncpy(preset_buf[i], preset_defaults[i], PRESET_MAX_LEN - 1);
-    preset_buf[i][PRESET_MAX_LEN - 1] = '\0';
-    preset_messages[i] = preset_buf[i];
-  }
-
-  // Try to load from /presets.txt (one message per line)
-#if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
-  File f = InternalFS.open("/presets.txt", FILE_O_READ);
-#elif defined(RP2040_PLATFORM)
-  File f = LittleFS.open("/presets.txt", "r");
-#elif defined(ESP32)
-  File f = SPIFFS.open("/presets.txt", "r", false);
-#else
-  File f;
-#endif
-  if (f) {
-    int idx = 0;
-    while (idx < PRESET_MSG_COUNT && f.available()) {
-      // Lines are positional: a blank line is an empty slot. Read up to the newline even
-      // when the text is full, so the rest of a long line is not taken as the next slot.
-      int len = 0;
-      while (f.available()) {
-        char ch = f.read();
-        if (ch == '\n') break;
-        if (ch == '\r') continue;
-        if (len < PRESET_MAX_LEN - 1) preset_buf[idx][len++] = ch;
-      }
-      preset_buf[idx][len] = '\0';
-      idx++;
-    }
-    f.close();
-    MESH_DEBUG_PRINTLN("Loaded presets from /presets.txt");
-  }
-
-  // The GPS slot is always shown as "Send Location", so text in it can't be used:
-  // move it to a free slot, or drop it if there is none
-  if (preset_buf[PRESET_GPS_INDEX][0] != '\0') {
-    int slot = findFreePresetSlot();
-    if (slot >= 0) strcpy(preset_buf[slot], preset_buf[PRESET_GPS_INDEX]);
-    preset_buf[PRESET_GPS_INDEX][0] = '\0';
-  }
-}
-
-static void savePresetsToFile() {
-#if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
-  File f = InternalFS.open("/presets.txt", FILE_O_WRITE);
-  if (f) { f.truncate(0); f.seek(0); }
-#elif defined(RP2040_PLATFORM)
-  File f = LittleFS.open("/presets.txt", "w");
-#elif defined(ESP32)
-  File f = SPIFFS.open("/presets.txt", "w", true);
-#else
-  File f;
-#endif
-  if (f) {
-    for (int i = 0; i < PRESET_MSG_COUNT; i++) {
-      f.print(preset_buf[i]);
-      f.print('\n');
-    }
-    f.close();
-    MESH_DEBUG_PRINTLN("Saved presets to /presets.txt");
-  }
-}
 
 // LiPo discharge curve (1S) -> % capacity remaining.
 //
@@ -306,11 +197,9 @@ class HomeScreen : public UIScreen {
   friend class DashboardScreen;
   friend class MenuScreen;
   enum HomePage {
-    MESSAGES,
 #if MESHWX_WEATHER
     WEATHER,
 #endif
-    PRESETS,
     TRACE,
     RECENT,
     SIGNALS,
@@ -332,18 +221,6 @@ class HomeScreen : public UIScreen {
   SensorManager* _sensors;
   NodePrefs* _node_prefs;
   uint8_t _page;
-  uint8_t _preset_sel;
-  bool _preset_target_choosing; // true = showing Channel/DM sub-menu
-  uint8_t _preset_target_sel;   // 0=Channel, 1=DM
-  bool _preset_edit_mode;       // true = showing edit/delete sub-menu
-  uint8_t _preset_edit_sel;     // selected preset in edit mode
-  uint8_t _msg_sel;
-  uint8_t _msg_sel_prev;    // to detect selection change and reset scroll
-  int _msg_scroll_px;       // horizontal pixel offset for selected message
-  bool _msg_detail;         // true = showing message detail/reply view
-  uint8_t _msg_detail_scroll; // scroll offset within detail items
-  bool _msg_reply_menu;     // true = showing reply type selection (channel msgs only)
-  uint8_t _msg_reply_sel;   // 0 = Reply Ch, 1 = Reply DM
   bool _show_voltage;
   bool _show_speed;
   bool _show_snr;
@@ -361,7 +238,6 @@ class HomeScreen : public UIScreen {
   uint8_t _pkt_sel;  // selected packet in packet log page
   bool _pkt_detail;           // whether detail view is showing
   uint8_t _pkt_detail_scroll; // scroll offset in detail view
-  int8_t _path_sel;   // -1 = no repeater selected, 0..N = index into path
   bool _needs_fast_refresh; // true when any visible age < 60s
   float _max_speed;
   float _odometer;          // miles traveled
@@ -379,16 +255,6 @@ class HomeScreen : public UIScreen {
   bool _radio_edit_mode;          // true = currently adjusting TX power
   int8_t _radio_edit_power;       // value being edited; written to prefs only on ENTER
   uint8_t _ct_filter;  // 0=All, 1=Contacts, 2=Repeaters
-  // Message channel filter
-  int _msg_vscroll;             // first visible display line in multi-line mode
-  uint8_t _msg_filter;          // 0=All, 1+=specific channel filter index
-  int _msg_filter_channels[8];  // channel_idx values for each filter option
-  int _msg_filter_count;        // total filter options (including "All")
-  char _msg_filter_dm_names[4][24]; // DM contact names for filter tabs (negative sentinel entries)
-  bool _msg_compose_menu;           // true when showing quick-send overlay
-  uint8_t _msg_compose_sel;         // 0=Keyboard, 1..N=preset messages
-  bool _msg_target_menu;            // true when showing Channel/DM chooser (All tab)
-  uint8_t _msg_target_sel;          // 0=Channel, 1=DM
   AdvertPath recent[UI_RECENT_LIST_SIZE];
 
   // Cached contact info (persists across page visits)
@@ -525,132 +391,33 @@ class HomeScreen : public UIScreen {
   uint8_t _wx_pos = 0;         // letter being changed
   bool _wx_blink = false;      // flips every render: the "!" of an alert over us
 
-  // Build message filter options by scanning message log for unique channel_idx values and DM contacts
-  void rebuildMsgFilters() {
-    // The list is newest-first, so a new message can move the selected thread to another
-    // index: note which thread it is, and select it again below.
-    int sel_ch = -99;
-    char sel_dm[24] = "";
-    if (_msg_filter > 0 && _msg_filter < _msg_filter_count) {
-      sel_ch = _msg_filter_channels[_msg_filter];
-      if (sel_ch < 0) strcpy(sel_dm, _msg_filter_dm_names[-sel_ch - 2]);
-    }
-    _msg_filter_count = 1;  // index 0 = "All"
-    _msg_filter_channels[0] = -99;  // sentinel for "All"
-    int dm_count = 0;
-    for (int i = 0; i < _task->_msg_log_count && _msg_filter_count < 8; i++) {
-      int buf_idx = (_task->_msg_log_next - 1 - i + MSG_LOG_SIZE) % MSG_LOG_SIZE;
-      auto& entry = _task->_msg_log[buf_idx];
-      int ch = entry.channel_idx;
-      if (ch >= 0) {
-        // Channel message
-        bool found = false;
-        for (int j = 1; j < _msg_filter_count; j++) {
-          if (_msg_filter_channels[j] == ch) { found = true; break; }
-        }
-        if (!found) {
-          _msg_filter_channels[_msg_filter_count++] = ch;
-        }
-      } else if (ch < 0 && entry.contact_name[0] != '\0' && dm_count < 4) {
-        // DM message — check if this contact is already in filters
-        bool found = false;
-        for (int j = 1; j < _msg_filter_count; j++) {
-          if (_msg_filter_channels[j] <= -2) {
-            int dm_idx = -_msg_filter_channels[j] - 2;
-            if (strcmp(_msg_filter_dm_names[dm_idx], entry.contact_name) == 0) {
-              found = true; break;
-            }
-          }
-        }
-        if (!found && _msg_filter_count < 8) {
-          strncpy(_msg_filter_dm_names[dm_count], entry.contact_name, 23);
-          _msg_filter_dm_names[dm_count][23] = '\0';
-          _msg_filter_channels[_msg_filter_count++] = -(dm_count + 2);  // -2, -3, -4, -5
-          dm_count++;
-        }
-      }
-    }
-    _msg_filter = 0;
-    for (int j = 1; j < _msg_filter_count && sel_ch != -99; j++) {
-      int fval = _msg_filter_channels[j];
-      if (sel_ch >= 0 ? (fval == sel_ch)
-                      : (fval < 0 && strcmp(_msg_filter_dm_names[-fval - 2], sel_dm) == 0)) {
-        _msg_filter = j;
-        break;
-      }
-    }
-    if (_msg_filter == 0 && sel_ch != -99) {   // the selected thread is gone: now on "All"
-      _msg_compose_menu = false;  // no target to send to
-      _msg_sel = 0xFF;  // clamp to newest (bottom) on render
-      _msg_sel_prev = 0xFF;
-      _msg_scroll_px = 0;
-      _msg_vscroll = 0;
-    }
-  }
-
-  // Check if message passes current filter
-  bool msgPassesFilter(int log_index) {
-    if (_msg_filter == 0) return true;  // "All" shows everything
-    int buf_idx = (_task->_msg_log_next - 1 - log_index + MSG_LOG_SIZE) % MSG_LOG_SIZE;
-    auto& entry = _task->_msg_log[buf_idx];
-    int fval = _msg_filter_channels[_msg_filter];
-    if (fval >= 0) {
-      return entry.channel_idx == fval;  // channel filter
-    }
-    // DM filter: match by contact_name
-    int dm_idx = -fval - 2;
-    if (dm_idx >= 0 && dm_idx < 4) {
-      return entry.channel_idx < 0 && strcmp(entry.contact_name, _msg_filter_dm_names[dm_idx]) == 0;
-    }
-    return false;
-  }
-
-  // Count messages that pass the current filter
-  int countFilteredMsgs() {
+  // Fills `sorted` with contact indices: favorites first, then most recently heard first.
+  // filter: 0=All, 1=Contacts, 2=Repeaters. Returns the count.
+  static int sortContacts(uint16_t* sorted, int max, uint8_t filter) {
     int count = 0;
-    for (int i = 0; i < _task->_msg_log_count; i++) {
-      if (msgPassesFilter(i)) count++;
-    }
-    return count;
-  }
-
-  // Get the log_index of the nth filtered message (0-based, oldest first)
-  int getFilteredMsgIndex(int nth) {
-    int count = 0;
-    for (int i = _task->_msg_log_count - 1; i >= 0; i--) {
-      if (msgPassesFilter(i)) {
-        if (count == nth) return i;
-        count++;
-      }
-    }
-    return -1;
-  }
-
-  void rebuildContactsSorted() {
-    _ct_count = 0;
     int n = the_mesh.getNumContacts();
     int fav_start = 0, fav_count = 0;
     // First pass: favorites
-    for (int i = 0; i < n && _ct_count < 64; i++) {
+    for (int i = 0; i < n && count < max; i++) {
       ContactInfo ci;
       if (the_mesh.getSavedContact(i, ci) && (ci.flags & 0x01)) {
-        if (_ct_filter == 1 && ci.type != ADV_TYPE_CHAT) continue;
-        if (_ct_filter == 2 && ci.type != ADV_TYPE_REPEATER) continue;
-        _ct_sorted[_ct_count++] = i;
+        if (filter == 1 && ci.type != ADV_TYPE_CHAT) continue;
+        if (filter == 2 && ci.type != ADV_TYPE_REPEATER) continue;
+        sorted[count++] = i;
         fav_count++;
       }
     }
     // Second pass: non-favorites
-    int nonfav_start = _ct_count;
-    for (int i = 0; i < n && _ct_count < 64; i++) {
+    int nonfav_start = count;
+    for (int i = 0; i < n && count < max; i++) {
       ContactInfo ci;
       if (the_mesh.getSavedContact(i, ci) && !(ci.flags & 0x01)) {
-        if (_ct_filter == 1 && ci.type != ADV_TYPE_CHAT) continue;
-        if (_ct_filter == 2 && ci.type != ADV_TYPE_REPEATER) continue;
-        _ct_sorted[_ct_count++] = i;
+        if (filter == 1 && ci.type != ADV_TYPE_CHAT) continue;
+        if (filter == 2 && ci.type != ADV_TYPE_REPEATER) continue;
+        sorted[count++] = i;
       }
     }
-    int nonfav_count = _ct_count - nonfav_start;
+    int nonfav_count = count - nonfav_start;
     // Sort each group by lastmod descending (most recently heard first)
     // Simple insertion sort (small N, no stdlib qsort context pointer needed)
     auto sortGroup = [](uint16_t* arr, int count) {
@@ -669,9 +436,25 @@ class HomeScreen : public UIScreen {
         arr[j + 1] = key;
       }
     };
-    sortGroup(&_ct_sorted[fav_start], fav_count);
-    sortGroup(&_ct_sorted[nonfav_start], nonfav_count);
+    sortGroup(&sorted[fav_start], fav_count);
+    sortGroup(&sorted[nonfav_start], nonfav_count);
+    return count;
+  }
+
+  void rebuildContactsSorted() {
+    _ct_count = sortContacts(_ct_sorted, 64, _ct_filter);
     if (_ct_sel >= _ct_count && _ct_count > 0) _ct_sel = _ct_count - 1;
+  }
+
+  // Shows that a path search is running, then its result
+  void startPathWait(const ContactInfo& ci, uint32_t est_timeout) {
+    _ct_path_pending = true;
+    _ct_path_found = false;
+    _ct_detail_scroll = 0;
+    _ct_path_timeout = millis() + est_timeout + 2000;
+    strncpy(_ct_target_name, ci.name, sizeof(_ct_target_name));
+    _ct_target_name[sizeof(_ct_target_name) - 1] = '\0';
+    memcpy(_ct_path_key, ci.id.pub_key, PUB_KEY_SIZE);
   }
 
   void reselectContact(const char* name) {
@@ -725,28 +508,6 @@ class HomeScreen : public UIScreen {
       }
     }
     return matches == 1 ? buf : NULL;
-  }
-
-  // Resolve a path-hop hash (from a message's stored path) to a unique contact.
-  // Message paths often carry only 1 byte per hop, which is ambiguous when two
-  // repeaters share that byte (e.g. 0xAB = ABBA and K5TDC). So: try the hop's own
-  // bytes first; if that's not unique, borrow a richer advertised hash from the
-  // matching signal-table entry (discovery gives repeaters 2-3 byte hashes). Returns
-  // 1 = unique (out filled), 0 = no match, 2 = ambiguous (don't guess a target).
-  int resolveRepeaterContact(const uint8_t* hash, uint8_t hash_len, ContactInfo& out) {
-    if (hash == NULL || hash_len == 0) return 0;
-    int m = the_mesh.lookupUniqueContact(hash, hash_len, out);
-    if (m == 1) return 1;
-    // Enrich short/ambiguous hops from the signal table (same first byte, more bytes).
-    for (uint8_t i = 0; i < _task->_signal_count; i++) {
-      DigitainoUI::SignalEntry& se = _task->_signals[i];
-      if (se.id == hash[0] && se.id_len > hash_len) {
-        int m2 = the_mesh.lookupUniqueContact(se.id_hash, se.id_len, out);
-        if (m2 == 1) return 1;
-        if (m2 >= 2) m = 2;
-      }
-    }
-    return m;  // 0 = none, 2 = ambiguous
   }
 
   static bool clockIsSet(uint32_t now) { return now > CLOCK_SET_AFTER; }
@@ -1961,11 +1722,9 @@ class HomeScreen : public UIScreen {
 public:
   HomeScreen(UITask* task, mesh::RTCClock* rtc, SensorManager* sensors, NodePrefs* node_prefs)
      : _task(task), _rtc(rtc), _sensors(sensors), _node_prefs(node_prefs), _page(0),
-       _preset_sel(0), _msg_sel(0xFF), _msg_sel_prev(0xFF), _msg_scroll_px(0),
-       _msg_detail(false), _msg_detail_scroll(0), _msg_reply_menu(false), _msg_reply_sel(0), _show_voltage(node_prefs->ui_flags & 0x01), _show_speed(node_prefs->ui_flags & 0x04),
-       _show_snr(node_prefs->ui_flags & 0x02), _beep_on_ble(node_prefs->ui_flags & 0x08), _auto_tx_check(!(node_prefs->ui_flags & 0x10)), _motion_mode_setting((node_prefs->ui_flags >> 5) & 0x03), _pkt_sel(0), _pkt_detail(false), _pkt_detail_scroll(0), _path_sel(-1), _max_speed(0), _odometer(0), _odo_last(0), _odo_last_lat(0), _odo_last_lon(0), _nav_screen_lock(false), _nav_has_waypoint(false),
-       _page_active(false), _settings_sel(0), _radio_edit_mode(false), _radio_edit_power(0), _ct_filter(0), _msg_vscroll(0), _msg_filter(0), _msg_filter_count(0), _msg_compose_menu(false), _msg_compose_sel(0), _msg_target_menu(false), _msg_target_sel(0),
-       _preset_target_choosing(false), _preset_target_sel(0), _preset_edit_mode(false), _preset_edit_sel(0),
+       _show_voltage(node_prefs->ui_flags & 0x01), _show_speed(node_prefs->ui_flags & 0x04),
+       _show_snr(node_prefs->ui_flags & 0x02), _beep_on_ble(node_prefs->ui_flags & 0x08), _auto_tx_check(!(node_prefs->ui_flags & 0x10)), _motion_mode_setting((node_prefs->ui_flags >> 5) & 0x03), _pkt_sel(0), _pkt_detail(false), _pkt_detail_scroll(0), _max_speed(0), _odometer(0), _odo_last(0), _odo_last_lat(0), _odo_last_lon(0), _nav_screen_lock(false), _nav_has_waypoint(false),
+       _page_active(false), _settings_sel(0), _radio_edit_mode(false), _radio_edit_power(0), _ct_filter(0),
        _ct_sel(0), _ct_count(0), _ct_action(false), _ct_action_sel(0), _ct_action_count(0), _ct_detail_scroll(0),
        _ct_path_pending(false), _ct_path_found(false),
        _ct_telem_pending(false), _ct_telem_done(false),
@@ -1977,35 +1736,12 @@ public:
        _sig_sel(0), _sig_action(false), _sig_action_id(0), _sig_action_sel(0), _sig_detail_scroll(0),
        sensors_lpp(200) { memset(_ct_cache, 0, sizeof(_ct_cache)); memset(_scan_results, 0, sizeof(_scan_results)); }
 
-  bool isUserBusy() const {
-    return _page_active || _msg_detail || _msg_compose_menu || _msg_target_menu || _pkt_detail || _ct_action || _ct_path_pending || _ct_telem_pending ||
-           _ct_telem_done || _ct_status_pending || _ct_status_done ||
-           _ct_ping_pending || _ct_ping_done ||
-           _ct_gps_pending || _ct_gps_done || _ct_gps_no_fix ||
-           _preset_target_choosing || _preset_edit_mode || _scan_action || _sig_action || _wx_detail || _wx_pick;
-  }
-
   bool isInSubState() const {
-    return _msg_detail || _msg_compose_menu || _msg_target_menu || _msg_reply_menu ||
-           _pkt_detail || _ct_action || _ct_path_pending || _ct_telem_pending ||
+    return _pkt_detail || _ct_action || _ct_path_pending || _ct_telem_pending ||
            _ct_telem_done || _ct_status_pending || _ct_status_done ||
            _ct_ping_pending || _ct_ping_done ||
            _ct_gps_pending || _ct_gps_done || _ct_gps_no_fix ||
-           _preset_target_choosing || _preset_edit_mode || _scan_action || _sig_action || _wx_detail || _wx_pick || _radio_edit_mode;
-  }
-
-  void resetMsgList() {
-    _msg_sel = 0xFF;   // clamp to newest (bottom) on render
-    _msg_sel_prev = 0xFF;
-    _msg_scroll_px = 0;
-    _msg_vscroll = 0;
-    _msg_filter = 0;
-    _msg_detail = false;
-    _msg_detail_scroll = 0;
-    _msg_reply_menu = false;
-    _path_sel = -1;
-    _msg_compose_menu = false;
-    _msg_target_menu = false;
+           _scan_action || _sig_action || _wx_detail || _wx_pick || _radio_edit_mode;
   }
 
   // Closes an action card whose entry is gone (pruned, evicted, or removed by the app).
@@ -2042,9 +1778,8 @@ public:
   }
 
   // Leaves every detail view, menu, edit and pending request, so that the page opened next
-  // starts at its top level. List selections are kept, except in the message list.
+  // starts at its top level. List selections are kept.
   void resetModes() {
-    resetMsgList();
     _pkt_detail = false;
     _pkt_detail_scroll = 0;
     _ct_action = false;
@@ -2060,8 +1795,6 @@ public:
     _scan_detail_scroll = 0;
     _sig_action = false;
     _sig_detail_scroll = 0;
-    _preset_target_choosing = false;
-    _preset_edit_mode = false;
     _radio_edit_mode = false;
     _nav_screen_lock = false;
     _wx_detail = false;
@@ -2103,838 +1836,12 @@ public:
     drawTopBar(display);   // may prune signals
     dropStaleCard();
 
-    if (_page == HomePage::MESSAGES) {
-      display.setTextSize(1);
-
-      if (_msg_detail && _task->_msg_log_count > 0) {
-        // Scrollable detail view for selected message
-        int log_idx = getFilteredMsgIndex(_msg_sel);
-        if (log_idx < 0) { _msg_detail = false; _msg_reply_menu = false; log_idx = 0; }
-        int buf_idx = (_task->_msg_log_next - 1 - log_idx + MSG_LOG_SIZE) % MSG_LOG_SIZE;
-        auto& entry = _task->_msg_log[buf_idx];
-
-        // Build detail items: Message text lines, separator, then metadata
-        char detail_items[28][48];
-        uint8_t detail_count = 0;
-
-        // Full message text, word-wrapped
-        {
-          int chars_per_line = display.width() / 6;  // ~21 for 128px display
-          if (chars_per_line > 46) chars_per_line = 46;
-          if (chars_per_line < 10) chars_per_line = 10;
-          // Filter the text for display (replace multi-byte UTF-8 with blocks)
-          char filtered_text[168];
-          display.translateUTF8ToBlocks(filtered_text, entry.text, sizeof(filtered_text));
-          const char* src = filtered_text;
-          int src_len = strlen(src);
-          int pos = 0;
-          while (pos < src_len && detail_count < 16) {  // max 16 lines for message
-            // Find how much fits on this line
-            int line_end = pos + chars_per_line;
-            if (line_end >= src_len) {
-              line_end = src_len;
-            } else {
-              // Try to break at a space
-              int brk = line_end;
-              while (brk > pos && src[brk] != ' ') brk--;
-              if (brk > pos) line_end = brk;
-            }
-            int len = line_end - pos;
-            memcpy(detail_items[detail_count], &src[pos], len);
-            detail_items[detail_count][len] = '\0';
-            detail_count++;
-            pos = line_end;
-            // Skip the space at the break point
-            if (pos < src_len && src[pos] == ' ') pos++;
-          }
-        }
-
-        // Separator
-        uint8_t separator_idx = detail_count;
-        strcpy(detail_items[detail_count], "---");
-        detail_count++;
-
-        // Timestamp
-        if (entry.timestamp > 1577836800) { // after 2020-01-01
-          uint32_t t = entry.timestamp + tzSecs();
-          int mins = (t / 60) % 60;
-          int hours = (t / 3600) % 24;
-          int days = (int)(t / 86400);
-          int year = 1970;
-          while (true) {
-            int ydays = (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)) ? 366 : 365;
-            if (days < ydays) break;
-            days -= ydays;
-            year++;
-          }
-          static const int mdays[] = {31,28,31,30,31,30,31,31,30,31,30,31};
-          static const char* mnames[] = {"Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"};
-          bool leap = (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0));
-          int month = 0;
-          for (month = 0; month < 12; month++) {
-            int md = mdays[month] + ((month == 1 && leap) ? 1 : 0);
-            if (days < md) break;
-            days -= md;
-          }
-          snprintf(detail_items[detail_count], sizeof(detail_items[0]),
-                   "%02d-%s %02d:%02d", days + 1, mnames[month], hours, mins);
-        } else {
-          snprintf(detail_items[detail_count], sizeof(detail_items[0]), "Time: unknown");
-        }
-        detail_count++;
-
-        // Item 1: From
-        if (entry.is_sent) {
-          snprintf(detail_items[detail_count], sizeof(detail_items[0]), "From: You");
-        } else if (entry.channel_idx >= 0) {
-          // Channel messages: sender is anonymous, show as "someone"
-          snprintf(detail_items[detail_count], sizeof(detail_items[0]), "From: someone");
-        } else {
-          snprintf(detail_items[detail_count], sizeof(detail_items[0]), "From: %s", entry.origin);
-        }
-        detail_count++;
-
-        // Item 1: To (channel or DM target)
-        if (entry.channel_idx >= 0) {
-          ChannelDetails cd;
-          if (the_mesh.getChannel(entry.channel_idx, cd)) {
-            snprintf(detail_items[detail_count], sizeof(detail_items[0]), "To: %s%s",
-                     cd.name[0] == '#' ? "" : "#", cd.name);
-          } else {
-            snprintf(detail_items[detail_count], sizeof(detail_items[0]), "To: Ch %d", entry.channel_idx);
-          }
-        } else if (entry.is_sent) {
-          if (entry.contact_name[0] != '\0') {
-            snprintf(detail_items[detail_count], sizeof(detail_items[0]), "To: %s", entry.contact_name);
-          } else {
-            snprintf(detail_items[detail_count], sizeof(detail_items[0]), "To: broadcast");
-          }
-        } else {
-          snprintf(detail_items[detail_count], sizeof(detail_items[0]), "To: You");
-        }
-        detail_count++;
-
-        // Item 2: Hops
-        if (entry.is_sent) {
-          snprintf(detail_items[detail_count], sizeof(detail_items[0]), "Hops: local");
-        } else if (entry.path_len == 0xFF) {
-          snprintf(detail_items[detail_count], sizeof(detail_items[0]), "Hops: DM (direct)");
-        } else {
-          uint8_t hops = entry.path_len & 0x3F;  // low 6 bits = hop count (top 2 = hash size)
-          if (hops == 0) {
-            snprintf(detail_items[detail_count], sizeof(detail_items[0]), "Hops: 0 (direct)");
-          } else {
-            snprintf(detail_items[detail_count], sizeof(detail_items[0]), "Hops: %d", hops);
-          }
-        }
-        detail_count++;
-
-        // Signal + Path lines (tracked for repeater nav)
-        int signal_detail_idx = -1;
-        int path_detail_idx = -1;
-        int path_count_for_nav = 0;
-        int heard_detail_idx = -1;
-        int heard_count_for_nav = 0;
-        int heard_rpt_map[MAX_PATH_SIZE]; // maps display index -> repeat_path[] index
-
-        // Sent messages: Repeats, repeat Signal, repeat Path (Heard by)
-        if (entry.is_sent && entry.heard_repeats > 0) {
-          snprintf(detail_items[detail_count], sizeof(detail_items[0]),
-                   "Repeats: %d", entry.heard_repeats);
-          detail_count++;
-
-          if (entry.repeat_rssi != 0) {
-            signal_detail_idx = detail_count;
-            float rsnr = (float)entry.repeat_snr_x4 / 4.0f;
-            snprintf(detail_items[detail_count], sizeof(detail_items[0]),
-                     "Signal: %d/%.1f", entry.repeat_rssi, rsnr);
-            detail_count++;
-          }
-
-          if (entry.repeat_path_len > 0) {
-            // Build heard-by list, only including repeaters with signal data
-            // Each entry shows first byte for compactness; full hash visible on selection.
-            uint8_t rphs = entry.repeat_path_hash_size > 0 ? entry.repeat_path_hash_size : 1;
-            int heard_shown = 0;
-            char* p = detail_items[detail_count];
-            int pos = snprintf(p, sizeof(detail_items[0]), "Heard by:");
-            for (int i = 0; i < entry.repeat_path_len && pos < (int)sizeof(detail_items[0]) - 4; i++) {
-              if (entry.repeat_path_rssi[i] == 0) continue; // skip no-signal (intermediate hops)
-              if (heard_shown > 0) {
-                pos += snprintf(p + pos, sizeof(detail_items[0]) - pos, ",");
-              }
-              heard_rpt_map[heard_shown] = i; // map display index -> repeat_path index
-              pos += snprintf(p + pos, sizeof(detail_items[0]) - pos, "%02X", entry.repeat_path[i * rphs]);
-              heard_shown++;
-            }
-            if (heard_shown > 0) {
-              heard_detail_idx = detail_count;
-              heard_count_for_nav = heard_shown;
-              detail_count++;
-            }
-          }
-        }
-
-        // Sent DM: Delivery status
-        if (entry.is_sent && entry.channel_idx < 0 && entry.contact_name[0] != '\0') {
-          if (entry.delivered) {
-            snprintf(detail_items[detail_count], sizeof(detail_items[0]), "Delivered");
-          } else if (entry.expected_ack != 0) {
-            snprintf(detail_items[detail_count], sizeof(detail_items[0]), "Pending...");
-          }
-          if (entry.delivered || entry.expected_ack != 0) detail_count++;
-        }
-
-        // Signal (RSSI/SNR) for received messages and delivered sent DMs
-        if (entry.rssi != 0 && (!entry.is_sent || entry.delivered)) {
-          signal_detail_idx = detail_count;
-          float snr = (float)entry.snr_x4 / 4.0f;
-          snprintf(detail_items[detail_count], sizeof(detail_items[0]),
-                   "%s %d/%.1f", entry.is_sent ? "ACK Signal:" : "Signal:", entry.rssi, snr);
-          detail_count++;
-        }
-
-        // Received messages: Path (only if there are repeater hops)
-        // Path line shows first byte per hop for compactness; full hash shown in Hop: line on selection.
-        if (!entry.is_sent && entry.path_len > 0 && entry.path_len != 0xFF) {
-          uint8_t phs = entry.path_hash_size > 0 ? entry.path_hash_size : 1;
-          path_detail_idx = detail_count;
-          path_count_for_nav = entry.path_len;
-          char* p = detail_items[detail_count];
-          int pos = snprintf(p, 6, "Path:");
-          for (int i = 0; i < entry.path_len && pos < 46; i++) {
-            if (i > 0) {
-              pos += snprintf(p + pos, sizeof(detail_items[0]) - pos, ">");
-            }
-            pos += snprintf(p + pos, sizeof(detail_items[0]) - pos, "%02X", entry.path[i * phs]);
-          }
-          detail_count++;
-
-          // When a hop is selected, show its identity on a dedicated line: the resolved
-          // repeater NAME if we can pin it down uniquely, else the full hash hex (with an
-          // "(ambig)" marker when a short prefix matches more than one contact).
-          if (_path_sel >= 0 && _path_sel < entry.path_len) {
-            char* hp = detail_items[detail_count];
-            const uint8_t* hop_hash = &entry.path[_path_sel * phs];
-            ContactInfo hci;
-            int hm = resolveRepeaterContact(hop_hash, phs, hci);
-            if (hm == 1) {
-              snprintf(hp, sizeof(detail_items[0]), "Hop %d: %s", _path_sel + 1, hci.name);
-            } else {
-              int hpos = snprintf(hp, sizeof(detail_items[0]), "Hop %d: ", _path_sel + 1);
-              for (uint8_t b = 0; b < phs; b++) {
-                hpos += snprintf(hp + hpos, sizeof(detail_items[0]) - hpos, "%02X",
-                                 entry.path[_path_sel * phs + b]);
-              }
-              if (hm == 2) snprintf(hp + hpos, sizeof(detail_items[0]) - hpos, " (ambig)");
-            }
-            detail_count++;
-          }
-        }
-
-        // Reply options
-        uint8_t reply_start_idx = detail_count;
-        if (entry.channel_idx >= 0 && !entry.is_sent && _msg_reply_menu) {
-          // Showing reply type selection for channel message
-          snprintf(detail_items[detail_count], sizeof(detail_items[0]),
-                   "%sReply @Ch", _msg_reply_sel == 0 ? "> " : "  ");
-          detail_count++;
-          snprintf(detail_items[detail_count], sizeof(detail_items[0]),
-                   "%sReply DM", _msg_reply_sel == 1 ? "> " : "  ");
-          detail_count++;
-        } else if (entry.channel_idx >= 0 && !entry.is_sent) {
-          snprintf(detail_items[detail_count], sizeof(detail_items[0]), "Enter=Reply");
-          detail_count++;
-        } else if (entry.contact_name[0] != '\0' && !entry.is_sent) {
-          snprintf(detail_items[detail_count], sizeof(detail_items[0]), "Enter=Reply DM");
-          detail_count++;
-        } else if (entry.is_sent && entry.heard_repeats == 0 && !entry.delivered) {
-          snprintf(detail_items[detail_count], sizeof(detail_items[0]), "Enter=Resend");
-          detail_count++;
-        } else {
-          snprintf(detail_items[detail_count], sizeof(detail_items[0]), "Cancel=Back");
-          detail_count++;
-        }
-
-        // Clamp scroll (ensure last items visible at most)
-        int detail_visible = 4;
-        int max_scroll = detail_count > detail_visible ? detail_count - detail_visible : 0;
-        if (_msg_detail_scroll > max_scroll) _msg_detail_scroll = max_scroll;
-
-        // Header
-        display.setColor(UIColor::title_txt);
-        display.drawTextCentered(display.width() / 2, TOP_BAR_H, "-- Msg Detail --");
-
-        // Clamp path selection to valid range
-        int nav_path_len = path_count_for_nav > 0 ? path_count_for_nav : heard_count_for_nav;
-        if (_path_sel >= nav_path_len && nav_path_len > 0) _path_sel = nav_path_len - 1;
-        if (nav_path_len == 0) _path_sel = -1;
-
-        // Update Signal line for sent messages when a repeater is selected
-        if (entry.is_sent && _path_sel >= 0 && signal_detail_idx >= 0 && heard_detail_idx >= 0) {
-          // Map display index to actual repeat_path index
-          int rp_idx = (_path_sel < heard_count_for_nav) ? heard_rpt_map[_path_sel] : _path_sel;
-          uint8_t rphs = entry.repeat_path_hash_size > 0 ? entry.repeat_path_hash_size : 1;
-          // Build full hash hex string (up to 3 bytes = 6 hex chars)
-          char hash_hex[8];
-          int hp = 0;
-          for (uint8_t b = 0; b < rphs && hp + 2 < (int)sizeof(hash_hex); b++) {
-            hp += snprintf(hash_hex + hp, sizeof(hash_hex) - hp, "%02X",
-                           entry.repeat_path[rp_idx * rphs + b]);
-          }
-          hash_hex[hp] = '\0';
-          int16_t sel_rssi = entry.repeat_path_rssi[rp_idx];
-          float sel_snr = (float)entry.repeat_path_snr_x4[rp_idx] / 4.0f;
-          if (sel_rssi != 0) {
-            snprintf(detail_items[signal_detail_idx], sizeof(detail_items[0]),
-                     "[%s] %d/%.1f", hash_hex, sel_rssi, sel_snr);
-          } else {
-            snprintf(detail_items[signal_detail_idx], sizeof(detail_items[0]),
-                     "[%s] no signal", hash_hex);
-          }
-        }
-
-        // Render visible items from scroll offset (11px spacing to fit 4 rows in 64px display)
-        int y = TOP_BAR_H + 10;
-        for (int i = _msg_detail_scroll; i < _msg_detail_scroll + detail_visible && i < detail_count; i++, y += 10) {
-          bool is_path_line = ((i == path_detail_idx) || (i == heard_detail_idx));
-          if (is_path_line) {
-            // Render path/heard-by with per-repeater highlighting
-            const char* text = detail_items[i];
-            // Find the colon to print prefix
-            const char* colon = strchr(text, ':');
-            int prefix_len = colon ? (int)(colon - text + 1) : 0;
-            display.setColor(UIColor::secondary_txt);
-            display.setCursor(0, y);
-            char prefix[12];
-            if (prefix_len > 0 && prefix_len < (int)sizeof(prefix)) {
-              memcpy(prefix, text, prefix_len);
-              prefix[prefix_len] = '\0';
-              display.print(prefix);
-            }
-            // Render each repeater hash with horizontal scroll to keep selected visible
-            const char* p = text + prefix_len;
-            int prefix_w = prefix_len > 0 ? display.getTextWidth(prefix) : 0;
-            int max_x = display.width();
-            int avail_w = max_x - prefix_w;
-
-            // Pre-compute x positions of each repeater to determine scroll offset
-            int rpt_positions[MAX_PATH_SIZE];
-            int rpt_widths[MAX_PATH_SIZE];
-            int sep_widths[MAX_PATH_SIZE]; // separator before each repeater (comma)
-            int n_rpts = 0;
-            int total_w = 0;
-            {
-              const char* q = p;
-              while (*q && n_rpts < MAX_PATH_SIZE) {
-                sep_widths[n_rpts] = 0;
-                if ((*q >= '0' && *q <= '9') || (*q >= 'A' && *q <= 'F') || (*q >= 'a' && *q <= 'f')) {
-                  char hex[3] = { q[0], q[1] ? q[1] : '\0', '\0' };
-                  rpt_positions[n_rpts] = total_w;
-                  rpt_widths[n_rpts] = display.getTextWidth(hex);
-                  total_w += rpt_widths[n_rpts];
-                  q += (q[1] && q[1] != '>' && q[1] != ',') ? 2 : 1;
-                  n_rpts++;
-                } else {
-                  char sep[2] = { *q, '\0' };
-                  int sw = display.getTextWidth(sep);
-                  total_w += sw;
-                  // Attribute separator width to next repeater
-                  if (n_rpts < MAX_PATH_SIZE) sep_widths[n_rpts] = sw;
-                  // Shift positions of subsequent repeaters
-                  q++;
-                }
-              }
-            }
-
-            // Compute scroll offset to keep selected repeater visible
-            int scroll_x = 0;
-            if (_path_sel >= 0 && _path_sel < n_rpts && total_w > avail_w) {
-              int sel_left = rpt_positions[_path_sel];
-              int sel_right = sel_left + rpt_widths[_path_sel];
-              if (sel_right - scroll_x > avail_w) {
-                scroll_x = sel_right - avail_w;
-              }
-              if (sel_left < scroll_x) {
-                scroll_x = sel_left;
-              }
-            }
-
-            // Render with scroll offset
-            int rpt_idx = 0;
-            int cur_x = prefix_w;
-            int content_x = 0; // position in content space (before scroll)
-            while (*p) {
-              if ((*p >= '0' && *p <= '9') || (*p >= 'A' && *p <= 'F') || (*p >= 'a' && *p <= 'f')) {
-                char hex[3] = { p[0], p[1] ? p[1] : '\0', '\0' };
-                int hw = display.getTextWidth(hex);
-                int draw_x = prefix_w + content_x - scroll_x;
-                if (draw_x >= prefix_w && draw_x + hw <= max_x) {
-                  if (rpt_idx == _path_sel) {
-                    display.setColor(UIColor::title_txt);
-                    display.fillRect(draw_x, y, hw + 1, 10);
-                    display.setColor(UIColor::window_bkg);
-                    display.setCursor(draw_x, y);
-                    display.print(hex);
-                  } else {
-                    display.setColor(UIColor::secondary_txt);
-                    display.setCursor(draw_x, y);
-                    display.print(hex);
-                  }
-                }
-                content_x += hw;
-                p += (p[1] && p[1] != '>' && p[1] != ',') ? 2 : 1;
-                rpt_idx++;
-              } else {
-                char sep[2] = { *p, '\0' };
-                int sw = display.getTextWidth(sep);
-                int draw_x = prefix_w + content_x - scroll_x;
-                if (draw_x >= prefix_w && draw_x + sw <= max_x) {
-                  display.setColor(UIColor::secondary_txt);
-                  display.setCursor(draw_x, y);
-                  display.print(sep);
-                }
-                content_x += sw;
-                p++;
-              }
-            }
-          } else {
-            if (i < separator_idx) {
-              display.setColor(entry.is_sent ? UIColor::title_txt : UIColor::primary_txt);
-            } else if (i >= reply_start_idx) {
-              display.setColor(UIColor::primary_txt);
-            } else {
-              display.setColor(UIColor::secondary_txt);
-            }
-            display.drawTextEllipsized(0, y, display.width(), detail_items[i]);
-          }
-        }
-      } else {
-        // Rebuild filter list and compute filtered counts
-        rebuildMsgFilters();
-        int filtered_total = countFilteredMsgs();
-        if (_msg_sel >= filtered_total && filtered_total > 0) _msg_sel = filtered_total - 1;
-
-        // Clear UI unread counter when viewing messages
-        if (filtered_total > 0) _task->clearUnread();
-
-        display.setColor(UIColor::title_txt);
-        char hdr[40];
-        // Show filter name in header
-        if (_msg_filter == 0) {
-          snprintf(hdr, sizeof(hdr), "- All (%d/%d) -",
-                   filtered_total > 0 ? _msg_sel + 1 : 0, filtered_total);
-        } else {
-          int fval = _msg_filter_channels[_msg_filter];
-          if (fval >= 0) {
-            // Channel filter
-            ChannelDetails cd;
-            const char* ch_name = "Ch?";
-            if (the_mesh.getChannel(fval, cd)) {
-              ch_name = cd.name;
-            }
-            snprintf(hdr, sizeof(hdr), "- %s%s (%d/%d) -",
-                     ch_name[0] == '#' ? "" : "#", ch_name,
-                     filtered_total > 0 ? _msg_sel + 1 : 0, filtered_total);
-          } else {
-            // DM filter
-            int dm_idx = -fval - 2;
-            const char* dm_name = (dm_idx >= 0 && dm_idx < 4) ? _msg_filter_dm_names[dm_idx] : "?";
-            snprintf(hdr, sizeof(hdr), "- DM:%s (%d/%d) -",
-                     dm_name, filtered_total > 0 ? _msg_sel + 1 : 0, filtered_total);
-          }
-        }
-        display.drawTextCentered(display.width() / 2, TOP_BAR_H, hdr);
-
-        if (_msg_compose_menu) {
-          // === Quick-send compose menu overlay ===
-          // Build list of non-empty presets
-          int preset_count = 0;
-          int preset_indices[PRESET_MSG_COUNT];
-          for (int i = 0; i < PRESET_MSG_COUNT; i++) {
-            if (i == PRESET_GPS_INDEX) continue;  // skip GPS slot
-            if (preset_messages[i] && preset_messages[i][0] != '\0') {
-              preset_indices[preset_count++] = i;
-            }
-          }
-          int total_items = 1 + preset_count;  // Keyboard + presets
-          int visible = 4;
-          int scroll_top = 0;
-          if (_msg_compose_sel >= visible) scroll_top = _msg_compose_sel - visible + 1;
-          if (scroll_top > total_items - visible) scroll_top = total_items - visible;
-          if (scroll_top < 0) scroll_top = 0;
-          int y = TOP_BAR_H + 10;
-          for (int v = scroll_top; v < scroll_top + visible && v < total_items; v++, y += 10) {
-            bool is_sel = (v == (int)_msg_compose_sel);
-            display.setColor(is_sel ? UIColor::title_txt : UIColor::secondary_txt);
-            if (is_sel) {
-              display.setCursor(0, y);
-              display.print(">");
-            }
-            const char* label;
-            if (v == 0) {
-              label = "[Keyboard]";
-            } else {
-              label = preset_messages[preset_indices[v - 1]];
-            }
-            display.drawTextEllipsized(8, y, display.width() - 8, label);
-          }
-        } else if (filtered_total == 0 && !_msg_target_menu) {
-          display.setColor(UIColor::secondary_txt);
-          display.drawTextCentered(display.width() / 2, TOP_BAR_H + 24, "No messages yet");
-          // Hint: compose is below
-          display.setColor(UIColor::secondary_txt);
-          display.drawTextCentered(display.width() / 2, 57, "...");
-        } else if (_msg_filter > 0) {
-          // === Multi-line rendering for filtered views ===
-          bool is_channel_filter = (_msg_filter_channels[_msg_filter] >= 0);
-          // Reset vscroll when selection changes
-          if (_msg_sel != _msg_sel_prev) {
-            _msg_sel_prev = _msg_sel;
-            // Ensure selected message is visible by adjusting _msg_vscroll below
-          }
-          int char_w = display.getTextWidth("A");
-          int avail_w = display.width() - 12; // text area width (after indent)
-          int chars_per_line = (char_w > 0) ? avail_w / char_w : 20;
-          int indent_px = 12;  // continuation line indent
-
-          // Build display lines: walk messages from top, computing line counts
-          // First compute which display line the selected message starts at
-          int display_lines = 4;  // visible lines on screen
-          int sel_start_line = 0;
-          for (int v = 0; v < (int)_msg_sel && v < filtered_total; v++) {
-            int log_idx = getFilteredMsgIndex(v);
-            if (log_idx < 0) break;
-            int buf_idx = (_task->_msg_log_next - 1 - log_idx + MSG_LOG_SIZE) % MSG_LOG_SIZE;
-            auto& entry = _task->_msg_log[buf_idx];
-            char prefix[8] = "";
-            if (entry.is_sent && entry.channel_idx < 0 && entry.delivered) {
-              snprintf(prefix, sizeof(prefix), "(D) ");
-            } else if (entry.is_sent && entry.heard_repeats > 0) {
-              snprintf(prefix, sizeof(prefix), "(%d) ", entry.heard_repeats);
-            } else if (!entry.is_sent && entry.path_len > 0 && entry.path_len != 0xFF) {
-              snprintf(prefix, sizeof(prefix), "<%02X> ", entry.path[(entry.path_len - 1) * (entry.path_hash_size > 0 ? entry.path_hash_size : 1)]);
-            }
-            char line[104];
-            if (is_channel_filter)
-              snprintf(line, sizeof(line), "%s%s", prefix, entry.text);
-            else
-              snprintf(line, sizeof(line), "%s%s: %s", prefix, entry.origin, entry.text);
-            int line_len = strlen(line);
-            // First line has full width, continuation lines have reduced width
-            int first_chars = (avail_w - 0) / char_w;  // no indent on first line
-            int cont_chars = (avail_w - indent_px) / char_w;
-            if (first_chars < 1) first_chars = 1;
-            if (cont_chars < 1) cont_chars = 1;
-            int msg_lines = 1;
-            if (line_len > first_chars) {
-              int remaining = line_len - first_chars;
-              msg_lines += (remaining + cont_chars - 1) / cont_chars;
-            }
-            sel_start_line += msg_lines;
-          }
-          // Adjust vscroll to keep selected message visible
-          // First try to show the end of the message
-          {
-            int log_idx = getFilteredMsgIndex(_msg_sel);
-            if (log_idx >= 0) {
-              int buf_idx = (_task->_msg_log_next - 1 - log_idx + MSG_LOG_SIZE) % MSG_LOG_SIZE;
-              auto& entry = _task->_msg_log[buf_idx];
-              char prefix[8] = "";
-              if (entry.is_sent && entry.channel_idx < 0 && entry.delivered) {
-                snprintf(prefix, sizeof(prefix), "(D) ");
-              } else if (entry.is_sent && entry.heard_repeats > 0) {
-                snprintf(prefix, sizeof(prefix), "(%d) ", entry.heard_repeats);
-              } else if (!entry.is_sent && entry.path_len > 0 && entry.path_len != 0xFF) {
-                snprintf(prefix, sizeof(prefix), "<%02X> ", entry.path[(entry.path_len - 1) * (entry.path_hash_size > 0 ? entry.path_hash_size : 1)]);
-              }
-              char line[104];
-              if (is_channel_filter)
-                snprintf(line, sizeof(line), "%s%s", prefix, entry.text);
-              else
-                snprintf(line, sizeof(line), "%s%s: %s", prefix, entry.origin, entry.text);
-              int line_len = strlen(line);
-              int first_chars = avail_w / char_w;
-              int cont_chars = (avail_w - indent_px) / char_w;
-              if (first_chars < 1) first_chars = 1;
-              if (cont_chars < 1) cont_chars = 1;
-              int msg_lines = 1;
-              if (line_len > first_chars) {
-                int remaining = line_len - first_chars;
-                msg_lines += (remaining + cont_chars - 1) / cont_chars;
-              }
-              int sel_end_line = sel_start_line + msg_lines;
-              if (sel_end_line > _msg_vscroll + display_lines)
-                _msg_vscroll = sel_end_line - display_lines;
-            }
-          }
-          // Then ensure the START is always visible (takes precedence over end)
-          if (sel_start_line < _msg_vscroll) _msg_vscroll = sel_start_line;
-          if (_msg_vscroll < 0) _msg_vscroll = 0;
-
-          // Now render: walk messages, skip display lines before _msg_vscroll
-          int cur_dline = 0;
-          int y = TOP_BAR_H + 10;
-          int lines_drawn = 0;
-          for (int v = 0; v < filtered_total && lines_drawn < display_lines; v++) {
-            int log_idx = getFilteredMsgIndex(v);
-            if (log_idx < 0) break;
-            int buf_idx = (_task->_msg_log_next - 1 - log_idx + MSG_LOG_SIZE) % MSG_LOG_SIZE;
-            auto& entry = _task->_msg_log[buf_idx];
-            char prefix[8] = "";
-            if (entry.is_sent && entry.channel_idx < 0 && entry.delivered) {
-              snprintf(prefix, sizeof(prefix), "(D) ");
-            } else if (entry.is_sent && entry.heard_repeats > 0) {
-              snprintf(prefix, sizeof(prefix), "(%d) ", entry.heard_repeats);
-            } else if (!entry.is_sent && entry.path_len > 0 && entry.path_len != 0xFF) {
-              snprintf(prefix, sizeof(prefix), "<%02X> ", entry.path[(entry.path_len - 1) * (entry.path_hash_size > 0 ? entry.path_hash_size : 1)]);
-            }
-            char line[104];
-            if (is_channel_filter)
-              snprintf(line, sizeof(line), "%s%s", prefix, entry.text);
-            else
-              snprintf(line, sizeof(line), "%s%s: %s", prefix, entry.origin, entry.text);
-            int line_len = strlen(line);
-            int first_chars = avail_w / char_w;
-            int cont_chars = (avail_w - indent_px) / char_w;
-            if (first_chars < 1) first_chars = 1;
-            if (cont_chars < 1) cont_chars = 1;
-            int msg_lines = 1;
-            if (line_len > first_chars) {
-              int remaining = line_len - first_chars;
-              msg_lines += (remaining + cont_chars - 1) / cont_chars;
-            }
-            bool is_sel = (v == (int)_msg_sel);
-            display.setColor(is_sel ? UIColor::title_txt :
-                             (entry.is_sent ? UIColor::title_txt : UIColor::primary_txt));
-            // Render each sub-line of this message
-            int char_pos = 0;
-            for (int sl = 0; sl < msg_lines && lines_drawn < display_lines; sl++) {
-              if (cur_dline >= _msg_vscroll) {
-                int x_off = (sl == 0) ? 0 : indent_px;
-                int max_ch = (sl == 0) ? first_chars : cont_chars;
-                // Draw selection marker on first visible line of selected msg
-                if (is_sel && sl == 0) {
-                  display.setCursor(0, y);
-                  display.print(">");
-                }
-                // Extract substring
-                char sub[104];
-                int copy_len = line_len - char_pos;
-                if (copy_len > max_ch) copy_len = max_ch;
-                memcpy(sub, &line[char_pos], copy_len);
-                sub[copy_len] = '\0';
-                display.setCursor(x_off + (is_sel && sl == 0 ? 8 : (sl == 0 ? 8 : 0)), y);
-                display.drawTextEllipsized(x_off + (sl == 0 ? 8 : 0), y,
-                                           (sl == 0 ? avail_w : avail_w - indent_px + 12), sub);
-                y += 10;
-                lines_drawn++;
-              }
-              int max_ch = (sl == 0) ? first_chars : cont_chars;
-              char_pos += max_ch;
-              cur_dline++;
-            }
-            // Skip remaining lines if message extends past visible area
-            if (cur_dline < _msg_vscroll) {
-              // This message was entirely above the visible area, skip it
-            }
-          }
-          // Hint: compose is below when on last message
-          if (_msg_sel >= filtered_total - 1) {
-            display.setColor(UIColor::secondary_txt);
-            display.drawTextCentered(display.width() / 2, 57, "...");
-          }
-        } else if (_msg_target_menu) {
-          // === Channel/DM target chooser overlay (All tab) ===
-          int y = TOP_BAR_H + 16;
-          const char* opts[2] = { "[Channel...]", "[DM...]" };
-          for (int i = 0; i < 2; i++, y += 14) {
-            display.setColor(i == _msg_target_sel ? UIColor::title_txt : UIColor::secondary_txt);
-            if (i == _msg_target_sel) {
-              display.setCursor(0, y);
-              display.print(">");
-            }
-            display.setCursor(8, y);
-            display.print(opts[i]);
-          }
-        } else {
-          // === Original single-line rendering for "All" view ===
-          // Reset scroll when selection changes
-          if (_msg_sel != _msg_sel_prev) {
-            _msg_scroll_px = 0;
-            _msg_sel_prev = _msg_sel;
-          }
-
-          int visible = 4;
-          int total = filtered_total;
-          int scroll_top = 0;
-          if (_msg_sel >= visible) scroll_top = _msg_sel - visible + 1;
-          if (scroll_top > total - visible) scroll_top = total - visible;
-          if (scroll_top < 0) scroll_top = 0;
-
-          int avail_w = display.width() - 8; // pixels available for text after ">" marker
-          int y = TOP_BAR_H + 10;
-          for (int v = scroll_top; v < scroll_top + visible && v < total; v++, y += 10) {
-            int log_idx = getFilteredMsgIndex(v);
-            if (log_idx < 0) break;
-            int buf_idx = (_task->_msg_log_next - 1 - log_idx + MSG_LOG_SIZE) % MSG_LOG_SIZE;
-            auto& entry = _task->_msg_log[buf_idx];
-            display.setColor(entry.is_sent ? UIColor::title_txt : UIColor::primary_txt);
-            if (v == _msg_sel) {
-              display.setCursor(0, y);
-              display.print(">");
-            }
-            // Build prefix (fixed) and body (scrollable) separately
-            char prefix[8] = "";
-            char line[80];
-            if (entry.is_sent && entry.channel_idx < 0 && entry.delivered) {
-              snprintf(prefix, sizeof(prefix), "(D) ");
-            } else if (entry.is_sent && entry.heard_repeats > 0) {
-              snprintf(prefix, sizeof(prefix), "(%d) ", entry.heard_repeats);
-            } else if (!entry.is_sent && entry.path_len > 0 && entry.path_len != 0xFF) {
-              snprintf(prefix, sizeof(prefix), "<%02X> ", entry.path[(entry.path_len - 1) * (entry.path_hash_size > 0 ? entry.path_hash_size : 1)]);
-            }
-            snprintf(line, sizeof(line), "%s: %s", entry.origin, entry.text);
-
-            int prefix_w = display.getTextWidth(prefix);
-            int body_x = 8 + prefix_w;
-            int body_avail = avail_w - prefix_w;
-
-            if (v == _msg_sel) {
-              // Draw fixed prefix
-              if (prefix[0]) {
-                display.setCursor(8, y);
-                display.print(prefix);
-              }
-              // Selected item: horizontal scroll if text exceeds width
-              int text_w = display.getTextWidth(line);
-              if (text_w > body_avail) {
-                int char_w = display.getTextWidth("A");
-                int char_off = (char_w > 0) ? _msg_scroll_px / char_w : 0;
-                int line_len = strlen(line);
-                if (char_off >= line_len) {
-                  _msg_scroll_px = 0;
-                  char_off = 0;
-                }
-                display.drawTextEllipsized(body_x, y, body_avail, &line[char_off]);
-                _msg_scroll_px += char_w;
-              } else {
-                display.drawTextEllipsized(body_x, y, body_avail, line);
-              }
-            } else {
-              // Non-selected: draw prefix + body together, ellipsized
-              char full[88];
-              snprintf(full, sizeof(full), "%s%s", prefix, line);
-              display.drawTextEllipsized(8, y, avail_w, full);
-            }
-          }
-          // Hint: compose is below when on last message
-          if (_msg_sel >= filtered_total - 1) {
-            display.setColor(UIColor::secondary_txt);
-            display.drawTextCentered(display.width() / 2, 57, "...");
-          }
-        }
-      }
 #if MESHWX_WEATHER
-    } else if (_page == HomePage::WEATHER) {
+    if (_page == HomePage::WEATHER) {
       renderWeather(display);
+    } else
 #endif
-    } else if (_page == HomePage::PRESETS) {
-      display.setColor(UIColor::title_txt);
-      display.setTextSize(1);
-
-      if (_preset_target_choosing) {
-        // Sub-menu: choose Channel or DM target
-        display.drawTextCentered(display.width() / 2, TOP_BAR_H, "-- Send To --");
-
-        int y = TOP_BAR_H + 16;
-        const char* opts[2] = { "[Channel...]", "[DM...]" };
-        for (int i = 0; i < 2; i++, y += 14) {
-          if (i == _preset_target_sel) {
-            display.setColor(UIColor::title_txt);
-            display.setCursor(0, y);
-            display.print(">");
-          }
-          display.setColor(i == _preset_target_sel ? UIColor::title_txt : UIColor::secondary_txt);
-          display.setCursor(8, y);
-          display.print(opts[i]);
-        }
-      } else if (_preset_edit_mode) {
-        // Edit/Delete sub-menu: list all presets with delete option
-        display.drawTextCentered(display.width() / 2, TOP_BAR_H, "-- Edit Presets --");
-
-        // Count non-empty presets
-        int preset_count = 0;
-        for (int i = 0; i < PRESET_MSG_COUNT; i++) {
-          if (preset_buf[i][0] != '\0') preset_count++;
-        }
-        if (_preset_edit_sel >= preset_count) _preset_edit_sel = preset_count > 0 ? preset_count - 1 : 0;
-
-        if (preset_count == 0) {
-          display.setColor(UIColor::secondary_txt);
-          display.drawTextCentered(display.width() / 2, TOP_BAR_H + 24, "No presets");
-        } else {
-          int visible = 4;
-          int scroll_top = 0;
-          if (_preset_edit_sel >= visible) scroll_top = _preset_edit_sel - visible + 1;
-          if (scroll_top > preset_count - visible) scroll_top = preset_count - visible;
-          if (scroll_top < 0) scroll_top = 0;
-
-          int y = TOP_BAR_H + 10;
-          int vi = 0;
-          for (int i = 0; i < PRESET_MSG_COUNT && vi < scroll_top + visible; i++) {
-            if (preset_buf[i][0] == '\0') continue;
-            if (vi < scroll_top) { vi++; continue; }
-            if (vi == _preset_edit_sel) {
-              display.setColor(UIColor::title_txt);
-              display.setCursor(0, y);
-              display.print(">");
-            }
-            display.setColor(vi == _preset_edit_sel ? UIColor::title_txt : UIColor::secondary_txt);
-            display.drawTextEllipsized(8, y, display.width() - 8, preset_buf[i]);
-            y += 10;
-            vi++;
-          }
-        }
-      } else {
-        display.drawTextCentered(display.width() / 2, TOP_BAR_H, "-- Quick Msg --");
-
-        // items: presets + [Compose] + [Reply DM] + [Send GPS DM] + [Channel Msg] + [Add Msg] + [Edit/Delete]
-        int total_items = PRESET_MSG_COUNT + 6;
-        int visible = 4;
-        int scroll_top = 0;
-        if (_preset_sel >= visible) scroll_top = _preset_sel - visible + 1;
-        if (scroll_top > total_items - visible) scroll_top = total_items - visible;
-        if (scroll_top < 0) scroll_top = 0;
-
-        int y = TOP_BAR_H + 10;
-        for (int i = scroll_top; i < scroll_top + visible && i < total_items; i++, y += 10) {
-          if (i == _preset_sel) {
-            display.setColor(UIColor::title_txt);
-            display.setCursor(0, y);
-            display.print(">");
-          }
-          display.setColor(i == _preset_sel ? UIColor::title_txt : UIColor::secondary_txt);
-          const char* label;
-          if (i < PRESET_MSG_COUNT) {
-            label = (i == PRESET_GPS_INDEX) ? "Send Location" : preset_messages[i];
-          } else if (i == PRESET_MSG_COUNT) {
-            label = "[Compose...]";
-          } else if (i == PRESET_MSG_COUNT + 1) {
-            label = "[Reply DM...]";
-          } else if (i == PRESET_MSG_COUNT + 2) {
-            label = "[Send GPS DM...]";
-          } else if (i == PRESET_MSG_COUNT + 3) {
-            label = "[Channel Msg...]";
-          } else if (i == PRESET_MSG_COUNT + 4) {
-            label = "[+ Add Message]";
-          } else {
-            label = "[Edit/Delete]";
-          }
-          display.drawTextEllipsized(8, y, display.width() - 8, label);
-        }
-      }
-    } else if (_page == HomePage::RECENT) {
+    if (_page == HomePage::RECENT) {
       the_mesh.getRecentlyHeard(recent, UI_RECENT_LIST_SIZE);
       display.setColor(UIColor::primary_txt);
       int y = TOP_BAR_H + 2;
@@ -4476,10 +3383,6 @@ public:
       }
       if (_radio_edit_mode) _needs_fast_refresh = true;  // animate TX-power blink
     }
-    // Faster refresh when scrolling message text
-    if (_page == HomePage::MESSAGES && _msg_scroll_px > 0) {
-      return 400;
-    }
     // Fast refresh for flashing ping indicator on Signals page
     if (_page == HomePage::SIGNALS && _task->_auto_ping_pending) return 300;
     if (_needs_fast_refresh) return 1000;  // update live timers every second
@@ -4676,20 +3579,13 @@ public:
                 _task->showAlert("Send failed", 800);
               }
             } else if (strcmp(chosen, "Send DM") == 0) {
-              _ct_action = false;
-              _task->startDMCompose(ci);
+              _task->replyTo(ci);
             } else if (strcmp(chosen, "Find Path") == 0) {
               uint32_t est_timeout;
               int result = the_mesh.sendPathFind(ci, est_timeout);
               if (result != MSG_SEND_FAILED) {
                 _ct_action = false;
-                _ct_path_pending = true;
-                _ct_path_found = false;
-                _ct_detail_scroll = 0;
-                _ct_path_timeout = millis() + est_timeout + 2000;
-                strncpy(_ct_target_name, ci.name, sizeof(_ct_target_name));
-                _ct_target_name[sizeof(_ct_target_name) - 1] = '\0';
-                memcpy(_ct_path_key, ci.id.pub_key, PUB_KEY_SIZE);
+                startPathWait(ci, est_timeout);
               } else {
                 _task->showAlert("Send failed", 800);
               }
@@ -4725,8 +3621,7 @@ public:
               }
 #if ENV_INCLUDE_GPS == 1
             } else if (strcmp(chosen, "Send GPS") == 0) {
-              _ct_action = false;
-              _task->sendGPSDM(ci);
+              _task->askLocation(ci);
             } else if (strcmp(chosen, "Req Location") == 0) {
               uint32_t est_timeout;
               int result = the_mesh.sendTelemetryReq(ci, est_timeout);
@@ -5157,607 +4052,6 @@ public:
       }
       return false;
     }
-    if (_page == HomePage::MESSAGES) {
-      int total = countFilteredMsgs();
-      if (_msg_detail) {
-        // In detail view
-        if (c == KEY_CANCEL) {
-          if (_msg_reply_menu) {
-            _msg_reply_menu = false;
-          } else {
-            _msg_detail = false;
-            _msg_detail_scroll = 0;
-            _path_sel = -1;
-          }
-          return true;
-        }
-        // LEFT/RIGHT: select repeaters on the path/heard-by line
-        if (c == KEY_LEFT || c == KEY_RIGHT) {
-          int _filt_idx = getFilteredMsgIndex(_msg_sel);
-          if (_filt_idx < 0) return true;
-          int buf_idx = (_task->_msg_log_next - 1 - _filt_idx + MSG_LOG_SIZE) % MSG_LOG_SIZE;
-          auto& entry = _task->_msg_log[buf_idx];
-          int plen = 0;
-          if (!entry.is_sent && entry.path_len > 0 && entry.path_len != 0xFF) {
-            plen = entry.path_len;
-          } else if (entry.is_sent && entry.repeat_path_len > 0) {
-            // Count only repeaters with signal data (matching display filter)
-            for (int r = 0; r < entry.repeat_path_len; r++) {
-              if (entry.repeat_path_rssi[r] != 0) plen++;
-            }
-          }
-          if (plen > 0) {
-            if (c == KEY_RIGHT) {
-              if (_path_sel < 0) _path_sel = 0;
-              else if (_path_sel < plen - 1) _path_sel++;
-            } else { // KEY_LEFT
-              if (_path_sel > 0) _path_sel--;
-              else if (_path_sel == 0) _path_sel = -1;
-            }
-          }
-          return true;
-        }
-        if (_msg_reply_menu) {
-          if (c == KEY_UP || c == KEY_DOWN) {
-            _msg_reply_sel = 1 - _msg_reply_sel;
-            return true;
-          }
-        } else {
-          if (c == KEY_UP) {
-            if (_msg_detail_scroll > 0) _msg_detail_scroll--;
-            return true;
-          }
-          if (c == KEY_DOWN) {
-            _msg_detail_scroll++;  // clamped during render
-            return true;
-          }
-        }
-        if (c == KEY_ENTER && _path_sel >= 0 && total > 0) {
-          // Ping selected repeater
-          int _filt_idx2 = getFilteredMsgIndex(_msg_sel);
-          if (_filt_idx2 < 0) return true;
-          int buf_idx = (_task->_msg_log_next - 1 - _filt_idx2 + MSG_LOG_SIZE) % MSG_LOG_SIZE;
-          auto& entry = _task->_msg_log[buf_idx];
-          uint8_t rpt_hash = 0;
-          const uint8_t* full_hash = NULL;
-          uint8_t full_hash_size = 1;
-          if (!entry.is_sent && entry.path_len > 0 && entry.path_len != 0xFF && _path_sel < entry.path_len) {
-            uint8_t phs = entry.path_hash_size > 0 ? entry.path_hash_size : 1;
-            full_hash = &entry.path[_path_sel * phs];
-            full_hash_size = phs;
-            rpt_hash = full_hash[0];
-          } else if (entry.is_sent) {
-            // Map display index to actual repeat_path index (filtered by signal)
-            int mapped = 0, disp_idx = 0;
-            for (int r = 0; r < entry.repeat_path_len; r++) {
-              if (entry.repeat_path_rssi[r] != 0) {
-                if (disp_idx == _path_sel) { mapped = r; break; }
-                disp_idx++;
-              }
-            }
-            if (mapped < entry.repeat_path_len) {
-              uint8_t rphs = entry.repeat_path_hash_size > 0 ? entry.repeat_path_hash_size : 1;
-              full_hash = &entry.repeat_path[mapped * rphs];
-              full_hash_size = rphs;
-              rpt_hash = full_hash[0];
-            }
-          }
-          if (rpt_hash != 0) {
-            // Resolve the hop to a UNIQUE contact (borrowing richer hash bytes from the
-            // signal table if the stored hop is a short/ambiguous 1-byte prefix).
-            ContactInfo ci;
-            int m = resolveRepeaterContact(full_hash, full_hash_size, ci);
-            if (m == 1) {
-              uint32_t est_timeout;
-              int result = the_mesh.sendPathFind(ci, est_timeout);
-              if (result != MSG_SEND_FAILED) {
-                _msg_detail = false;
-                _msg_reply_menu = false;
-                _path_sel = -1;
-                _page = HomePage::TRACE;
-                _page_active = true;
-                memcpy(_ct_action_key, ci.id.pub_key, PUB_KEY_SIZE);  // card shown when the result closes
-                _ct_action_sel = 0;
-                _ct_path_pending = true;
-                _ct_path_found = false;
-                _ct_detail_scroll = 0;
-                _ct_path_timeout = millis() + est_timeout + 2000;
-                strncpy(_ct_target_name, ci.name, sizeof(_ct_target_name));
-                _ct_target_name[sizeof(_ct_target_name) - 1] = '\0';
-                memcpy(_ct_path_key, ci.id.pub_key, PUB_KEY_SIZE);
-              } else {
-                _task->showAlert("Send failed", 800);
-              }
-            } else {
-              char alert[24];
-              snprintf(alert, sizeof(alert), m == 0 ? "Unknown repeater %02X" : "Ambiguous ID %02X", rpt_hash);
-              _task->showAlert(alert, 1000);
-            }
-          }
-          return true;
-        }
-        if (c == KEY_ENTER && total > 0) {
-          int _filt_idx3 = getFilteredMsgIndex(_msg_sel);
-          if (_filt_idx3 < 0) return true;
-          int buf_idx = (_task->_msg_log_next - 1 - _filt_idx3 + MSG_LOG_SIZE) % MSG_LOG_SIZE;
-          auto& entry = _task->_msg_log[buf_idx];
-
-          // Channel message reply: show reply type menu first
-          if (entry.channel_idx >= 0 && !entry.is_sent) {
-            if (!_msg_reply_menu) {
-              // First press: show the reply type menu
-              _msg_reply_menu = true;
-              _msg_reply_sel = 0;
-              _msg_detail_scroll = 255; // will be clamped during render to show bottom
-              return true;
-            }
-            // Second press: execute selected reply
-            _msg_detail = false;
-            _msg_reply_menu = false;
-            if (_msg_reply_sel == 0) {
-              // Reply on channel with @sender
-              ChannelDetails cd;
-              if (the_mesh.getChannel(entry.channel_idx, cd)) {
-                // Extract sender name from "sender: text" format for @mention
-                const char* colon = strstr(entry.text, ": ");
-                char mention[28] = "";
-                if (colon && colon - entry.text < 24) {
-                  int nlen = colon - entry.text;
-                  mention[0] = '@';
-                  memcpy(&mention[1], entry.text, nlen);
-                  mention[1 + nlen] = ' ';
-                  mention[2 + nlen] = '\0';
-                }
-                _task->startChannelCompose(entry.channel_idx, cd.name, mention[0] ? mention : NULL);
-              }
-            } else {
-              // DM the sender directly
-              const char* colon = strstr(entry.text, ": ");
-              if (colon && colon - entry.text < 24) {
-                char sender_name[24];
-                int nlen = colon - entry.text;
-                memcpy(sender_name, entry.text, nlen);
-                sender_name[nlen] = '\0';
-                ContactInfo ci;
-                int n = the_mesh.getNumContacts();
-                for (int i = 0; i < n; i++) {
-                  if (the_mesh.getSavedContact(i, ci) && strcmp(ci.name, sender_name) == 0) {
-                    _task->startDMCompose(ci);
-                    return true;
-                  }
-                }
-                _task->showAlert("Contact not found", 800);
-              } else {
-                _task->showAlert("Unknown sender", 800);
-              }
-            }
-            return true;
-          }
-          // DM reply: compose DM to sender (no @mention needed)
-          if (entry.contact_name[0] != '\0' && !entry.is_sent) {
-            _msg_detail = false;
-            ContactInfo ci;
-            int n = the_mesh.getNumContacts();
-            for (int i = 0; i < n; i++) {
-              if (the_mesh.getSavedContact(i, ci) && strcmp(ci.name, entry.contact_name) == 0) {
-                _task->startDMCompose(ci);
-                return true;
-              }
-            }
-            _task->showAlert("Contact not found", 800);
-            return true;
-          }
-          // Resend: sent message with no heard repeats and not delivered
-          if (entry.is_sent && entry.heard_repeats == 0 && !entry.delivered) {
-            bool resent = false;
-            // Strip any old TX marker BEFORE resending, so "(TX: #n)" never goes over the air
-            {
-              char* marker = strstr(entry.text, " (TX:");
-              if (marker) *marker = '\0';
-            }
-            if (entry.channel_idx < 0 && entry.contact_name[0] != '\0') {
-              // DM resend
-              ContactInfo ci;
-              int n = the_mesh.getNumContacts();
-              for (int i = 0; i < n; i++) {
-                if (the_mesh.getSavedContact(i, ci) && strcmp(ci.name, entry.contact_name) == 0) {
-                  uint32_t ts = the_mesh.getRTCClock()->getCurrentTimeUnique();
-                  uint32_t expected_ack = 0;
-                  uint32_t est_timeout = 0;
-                  the_mesh.sendMessageTracked(ci, ts, 0, entry.text, expected_ack, est_timeout);
-                  the_mesh.registerExpectedAck(expected_ack, NULL);
-                  entry.expected_ack = expected_ack;
-                  entry.delivered = false;
-                  resent = true;
-                  break;
-                }
-              }
-              if (!resent) {
-                _task->showAlert("Contact not found", 800);
-                return true;
-              }
-            } else if (entry.channel_idx >= 0) {
-              // Channel resend
-              ChannelDetails cd;
-              if (the_mesh.getChannel(entry.channel_idx, cd)) {
-                uint32_t ts = the_mesh.getRTCClock()->getCurrentTimeUnique();
-                the_mesh.sendGroupMessage(ts, cd.channel,
-                  the_mesh.getNodePrefs()->node_name, entry.text, strlen(entry.text));
-                resent = true;
-              } else {
-                _task->showAlert("No channel", 800);
-                return true;
-              }
-            }
-            if (resent) {
-              entry.tx_count++;
-              int tlen = strlen(entry.text);
-              snprintf(entry.text + tlen, sizeof(entry.text) - tlen, " (TX: #%d)", entry.tx_count);
-              memcpy(entry.packet_hash, the_mesh.getLastSentHash(), MAX_HASH_SIZE);
-              entry.heard_repeats = 0;
-              _msg_detail = false;
-              _task->showAlert("Resent!", 800);
-            }
-            return true;
-          }
-          return true;
-        }
-        return true; // consume all keys in detail mode
-      }
-      // Quick-send compose menu handling
-      if (_msg_compose_menu) {
-        // Count non-empty presets
-        int preset_count = 0;
-        int preset_indices[PRESET_MSG_COUNT];
-        for (int i = 0; i < PRESET_MSG_COUNT; i++) {
-          if (i == PRESET_GPS_INDEX) continue;
-          if (preset_messages[i] && preset_messages[i][0] != '\0') {
-            preset_indices[preset_count++] = i;
-          }
-        }
-        int total_items = 1 + preset_count;
-        if (c == KEY_UP) {
-          if (_msg_compose_sel > 0) _msg_compose_sel--;
-          else _msg_compose_menu = false;
-          return true;
-        }
-        if (c == KEY_DOWN) {
-          if (_msg_compose_sel < total_items - 1) _msg_compose_sel++;
-          return true;
-        }
-        if (c == KEY_CANCEL) {
-          _msg_compose_menu = false;
-          return true;
-        }
-        if (c == KEY_ENTER) {
-          if (_msg_compose_sel == 0) {
-            // Keyboard: open full compose pre-targeted
-            int fval = _msg_filter_channels[_msg_filter];
-            if (fval >= 0) {
-              ChannelDetails cd;
-              if (the_mesh.getChannel(fval, cd)) {
-                _msg_compose_menu = false;
-                _task->startChannelCompose(fval, cd.name);
-              } else {
-                _task->showAlert("No channel", 800);
-              }
-            } else {
-              // DM target
-              int dm_idx = -fval - 2;
-              const char* dm_name = (dm_idx >= 0 && dm_idx < 4) ? _msg_filter_dm_names[dm_idx] : NULL;
-              if (dm_name) {
-                ContactInfo ci;
-                int n = the_mesh.getNumContacts();
-                bool found = false;
-                for (int i = 0; i < n; i++) {
-                  if (the_mesh.getSavedContact(i, ci) && strcmp(ci.name, dm_name) == 0) {
-                    _msg_compose_menu = false;
-                    _task->startDMCompose(ci);
-                    found = true;
-                    break;
-                  }
-                }
-                if (!found) _task->showAlert("Contact not found", 800);
-              }
-            }
-            _msg_compose_menu = false;
-            return true;
-          } else {
-            // Preset: send immediately
-            int pi = preset_indices[_msg_compose_sel - 1];
-            const char* text = preset_messages[pi];
-            int fval = _msg_filter_channels[_msg_filter];
-            if (fval >= 0) {
-              // Channel send
-              ChannelDetails cd;
-              if (the_mesh.getChannel(fval, cd)) {
-                uint32_t ts = the_mesh.getRTCClock()->getCurrentTimeUnique();
-                bool ok = the_mesh.sendGroupMessage(ts, cd.channel,
-                            the_mesh.getNodePrefs()->node_name, text, strlen(text));
-                the_mesh.queueSentChannelMessage(fval, ts, text, strlen(text));
-                _task->addToMsgLog("You", text, true, 0, fval, NULL, NULL, the_mesh.getLastSentHash());
-                _task->notify(UIEventType::ack);
-                _task->showAlert(ok ? "Sent!" : "Send failed", 800);
-              } else {
-                _task->showAlert("No channel", 800);
-              }
-            } else {
-              // DM send
-              int dm_idx = -fval - 2;
-              const char* dm_name = (dm_idx >= 0 && dm_idx < 4) ? _msg_filter_dm_names[dm_idx] : NULL;
-              if (dm_name) {
-                ContactInfo ci;
-                int n = the_mesh.getNumContacts();
-                bool found = false;
-                for (int i = 0; i < n; i++) {
-                  if (the_mesh.getSavedContact(i, ci) && strcmp(ci.name, dm_name) == 0) {
-                    uint32_t ts = the_mesh.getRTCClock()->getCurrentTimeUnique();
-                    uint32_t expected_ack = 0;
-                    uint32_t est_timeout = 0;
-                    int result = the_mesh.sendMessageTracked(ci, ts, 0, text, expected_ack, est_timeout);
-                    the_mesh.registerExpectedAck(expected_ack, NULL);
-                    _task->addToMsgLog("You", text, true, 0, -1, ci.name, NULL, the_mesh.getLastSentHash(), expected_ack);
-                    _task->notify(UIEventType::ack);
-                    _task->showAlert(result > 0 ? "DM Sent!" : "DM failed", 800);
-                    found = true;
-                    break;
-                  }
-                }
-                if (!found) _task->showAlert("Contact not found", 800);
-              }
-            }
-            _msg_sel = 0xFF;  // scroll to latest after send
-            _msg_compose_menu = false;
-            return true;
-          }
-        }
-        return true;  // consume all keys in compose menu
-      }
-      // Channel/DM target chooser (All tab)
-      if (_msg_target_menu) {
-        if (c == KEY_UP) {
-          if (_msg_target_sel > 0) _msg_target_sel--;
-          else _msg_target_menu = false;
-          return true;
-        }
-        if (c == KEY_DOWN) {
-          if (_msg_target_sel < 1) _msg_target_sel++;
-          return true;
-        }
-        if (c == KEY_CANCEL) {
-          _msg_target_menu = false;
-          return true;
-        }
-        if (c == KEY_ENTER) {
-          _msg_target_menu = false;
-          _task->_preset_pending = false;  // composing, not sending a preset
-          if (_msg_target_sel == 0) {
-            _task->gotoChannelSelect();
-          } else {
-            _task->gotoContactSelect(false);
-          }
-          return true;
-        }
-        return true;
-      }
-      // CANCEL: leave the message list
-      if (c == KEY_CANCEL) {
-        _page_active = false;
-        return true;
-      }
-      // LEFT/RIGHT: cycle message filter
-      if (c == KEY_LEFT) {
-        rebuildMsgFilters();
-        _msg_filter = (_msg_filter + _msg_filter_count - 1) % _msg_filter_count;
-        _msg_sel = 0xFF;  // clamp to newest (bottom) on render
-        _msg_sel_prev = 0xFF;
-        _msg_scroll_px = 0;
-        _msg_vscroll = 0;
-        _msg_compose_menu = false;
-        _msg_target_menu = false;
-        return true;
-      }
-      if (c == KEY_RIGHT) {
-        rebuildMsgFilters();
-        _msg_filter = (_msg_filter + 1) % _msg_filter_count;
-        _msg_sel = 0xFF;  // clamp to newest (bottom) on render
-        _msg_sel_prev = 0xFF;
-        _msg_scroll_px = 0;
-        _msg_vscroll = 0;
-        _msg_compose_menu = false;
-        _msg_target_menu = false;
-        return true;
-      }
-      {
-        int filtered_total = countFilteredMsgs();
-        if (filtered_total > 0) {
-          if (_msg_sel >= filtered_total) _msg_sel = filtered_total - 1;
-          if (c == KEY_UP) {
-            if (_msg_sel > 0) _msg_sel--;
-            return true;
-          }
-          if (c == KEY_DOWN) {
-            if (_msg_sel < filtered_total - 1) {
-              _msg_sel++;
-            } else if (_msg_filter > 0) {
-              _msg_compose_menu = true;
-              _msg_compose_sel = 0;
-            } else {
-              // "All" tab: show Channel/DM target chooser
-              _msg_target_menu = true;
-              _msg_target_sel = 0;
-            }
-            return true;
-          }
-          if (c == KEY_ENTER) {
-            _msg_detail = true;
-            _msg_detail_scroll = 0;
-            _path_sel = -1;
-            return true;
-          }
-        } else if (c == KEY_DOWN) {
-          // Allow compose from empty message list
-          if (_msg_filter > 0) {
-            _msg_compose_menu = true;
-            _msg_compose_sel = 0;
-          } else {
-            _msg_target_menu = true;
-            _msg_target_sel = 0;
-          }
-          return true;
-        }
-      }
-      return false;
-    }
-    if (_page == HomePage::PRESETS) {
-      if (_preset_target_choosing) {
-        // Sub-menu: Channel / DM selection
-        if (c == KEY_UP || c == KEY_DOWN) {
-          _preset_target_sel = 1 - _preset_target_sel;
-          return true;
-        }
-        if (c == KEY_CANCEL) {
-          _preset_target_choosing = false;
-          _task->_preset_pending = false;
-          return true;
-        }
-        if (c == KEY_ENTER) {
-          _preset_target_choosing = false;
-          if (_preset_target_sel == 0) {
-            // Channel: go to channel select, send preset after selection
-            _task->gotoChannelSelect();
-          } else {
-            // DM: go to contact select, send preset after selection
-            _task->gotoContactSelect(false);
-          }
-          return true;
-        }
-        return true;
-      }
-      if (_preset_edit_mode) {
-        // Edit/Delete sub-menu key handling
-        int preset_count = 0;
-        for (int i = 0; i < PRESET_MSG_COUNT; i++) {
-          if (preset_buf[i][0] != '\0') preset_count++;
-        }
-        if (c == KEY_CANCEL) {
-          _preset_edit_mode = false;
-          return true;
-        }
-        if (c == KEY_UP && _preset_edit_sel > 0) {
-          _preset_edit_sel--;
-          return true;
-        }
-        if (c == KEY_DOWN && _preset_edit_sel < preset_count - 1) {
-          _preset_edit_sel++;
-          return true;
-        }
-        if (c == KEY_ENTER && preset_count > 0) {
-          // Delete selected preset: find the nth non-empty slot
-          int nth = 0;
-          for (int i = 0; i < PRESET_MSG_COUNT; i++) {
-            if (preset_buf[i][0] == '\0') continue;
-            if (nth == _preset_edit_sel) {
-              // Shift remaining presets up
-              for (int j = i; j < PRESET_MSG_COUNT - 1; j++) {
-                strncpy(preset_buf[j], preset_buf[j + 1], PRESET_MAX_LEN);
-              }
-              preset_buf[PRESET_MSG_COUNT - 1][0] = '\0';
-              preset_messages[PRESET_MSG_COUNT - 1] = preset_buf[PRESET_MSG_COUNT - 1];
-              savePresetsToFile();
-              _task->showAlert("Deleted!", 800);
-              if (_preset_edit_sel >= preset_count - 1 && _preset_edit_sel > 0) _preset_edit_sel--;
-              break;
-            }
-            nth++;
-          }
-          return true;
-        }
-        return true;
-      }
-      int total_items = PRESET_MSG_COUNT + 6;
-      if (c == KEY_UP) {
-        if (_preset_sel > 0) _preset_sel--;
-        return true;
-      }
-      if (c == KEY_DOWN) {
-        if (_preset_sel < total_items - 1) _preset_sel++;
-        return true;
-      }
-      if (c == KEY_ENTER) {
-        if (_preset_sel == PRESET_MSG_COUNT) {
-          // "[Compose...]" selected
-          _task->gotoComposeScreen();
-          return true;
-        }
-        if (_preset_sel == PRESET_MSG_COUNT + 1) {
-          // "[Reply DM...]" selected
-          _task->_preset_pending = false;
-          _task->gotoContactSelect(false);
-          return true;
-        }
-        if (_preset_sel == PRESET_MSG_COUNT + 2) {
-          // "[Send GPS DM...]" selected
-          _task->_preset_pending = false;
-          _task->gotoContactSelect(true);
-          return true;
-        }
-        if (_preset_sel == PRESET_MSG_COUNT + 3) {
-          // "[Channel Msg...]" selected
-          _task->_preset_pending = false;
-          _task->gotoChannelSelect();
-          return true;
-        }
-        if (_preset_sel == PRESET_MSG_COUNT + 4) {
-          // "[+ Add Message]" selected - enter compose, save result as preset
-          if (findFreePresetSlot() < 0) {
-            _task->showAlert("Presets full!", 800);
-          } else {
-            _task->_preset_add_mode = true;
-            _task->gotoComposeScreen();
-          }
-          return true;
-        }
-        if (_preset_sel == PRESET_MSG_COUNT + 5) {
-          // "[Edit/Delete]" selected
-          _preset_edit_mode = true;
-          _preset_edit_sel = 0;
-          return true;
-        }
-        // Preset selected: resolve text, then show Channel/DM target sub-menu
-        const char* text = NULL;
-        char gps_text[48];
-#if ENV_INCLUDE_GPS == 1
-        if (_preset_sel == PRESET_GPS_INDEX) {
-          LocationProvider* nmea = sensors.getLocationProvider();
-          if (nmea != NULL && nmea->isValid()) {
-            snprintf(gps_text, sizeof(gps_text), "GPS: %.6f, %.6f",
-                     nmea->getLatitude() / 1000000.0, nmea->getLongitude() / 1000000.0);
-            text = gps_text;
-          } else {
-            _task->showAlert("No GPS fix", 800);
-            return true;
-          }
-        } else {
-          text = preset_messages[_preset_sel];
-        }
-#else
-        if (_preset_sel == PRESET_GPS_INDEX) {
-          _task->showAlert("GPS not enabled", 800);
-          return true;
-        }
-        text = preset_messages[_preset_sel];
-#endif
-        if (text != NULL && text[0] != '\0') {
-          strncpy(_task->_pending_preset, text, sizeof(_task->_pending_preset) - 1);
-          _task->_pending_preset[sizeof(_task->_pending_preset) - 1] = '\0';
-          _task->_preset_pending = true;
-          _preset_target_choosing = true;
-          _preset_target_sel = 0;
-        }
-        return true;
-      }
-    }
 #if ENV_INCLUDE_GPS == 1
     if (c == KEY_ENTER && _page == HomePage::GPS) {
       if (_node_prefs->ui_gps_action == 1) _task->triggerGPS(); else _task->toggleGPS();
@@ -5986,501 +4280,21 @@ public:
   }
 };
 
-class ComposeScreen : public UIScreen {
-  static const uint8_t KB_ROWS = 5;
-  static const uint8_t KB_COLS = 10;
-  static const char KB_CHARS[KB_ROWS * KB_COLS];
-  // special keys: \x01=SND, \x02=SHIFT, \x04=ESC (back button = backspace)
-
-  UITask* _task;
-  char _compose_buf[MAX_TEXT_LEN];
-  uint8_t _compose_len;
-  uint8_t _kb_row, _kb_col;
-  bool _dm_mode;
-  bool _caps;
-  ContactInfo _dm_contact;
-  int _channel_idx;       // -1 = default (ch 0), >=0 = specific channel
-  char _channel_name[32]; // display name for selected channel
-
-public:
-  ComposeScreen(UITask* task) : _task(task) {
-    reset();
-  }
-
-  void reset() {
-    _compose_len = 0;
-    _compose_buf[0] = '\0';
-    _kb_row = 0;
-    _kb_col = 0;
-    _dm_mode = false;
-    _caps = false;  // start lowercase
-    _channel_idx = -1;
-  }
-
-  void setDMTarget(const ContactInfo& contact) {
-    _dm_mode = true;
-    _dm_contact = contact;
-  }
-
-  void setChannel(int idx, const char* name) {
-    _channel_idx = idx;
-    strncpy(_channel_name, name, sizeof(_channel_name) - 1);
-    _channel_name[sizeof(_channel_name) - 1] = '\0';
-  }
-
-  bool hasText() const { return _compose_len > 0; }
-
-  // Pre-fill compose buffer with text (e.g., "@username ")
-  void prefill(const char* text) {
-    int len = strlen(text);
-    if (len >= MAX_TEXT_LEN) len = MAX_TEXT_LEN - 1;
-    memcpy(_compose_buf, text, len);
-    _compose_buf[len] = '\0';
-    _compose_len = len;
-  }
-
-  int render(DisplayDriver& display) override {
-    // Two-line text area: line 1 = prefix, line 2 = message text
-    display.setTextSize(1);
-    display.setColor(UIColor::primary_txt);
-
-    // Line 1: prefix (DM:name, #channel, or ">")
-    char prefix[32];
-    if (_dm_mode) {
-      snprintf(prefix, sizeof(prefix), "DM:%s", _dm_contact.name);
-    } else if (_channel_idx >= 0) {
-      if (_channel_name[0] == '#') {
-        snprintf(prefix, sizeof(prefix), "%s", _channel_name);
-      } else {
-        snprintf(prefix, sizeof(prefix), "#%s", _channel_name);
-      }
-    } else {
-      strcpy(prefix, "> broadcast");
-    }
-    display.drawTextEllipsized(0, 0, display.width(), prefix);
-
-    // Line 2: message text with cursor, scrolls to show tail
-    display.setColor(UIColor::title_txt);
-    int avail_w = display.width() - display.getTextWidth("_");
-    int start = 0;
-    if (_compose_len > 0) {
-      int char_w = display.getTextWidth("A");
-      int max_chars = (char_w > 0) ? avail_w / char_w : 19;
-      if (_compose_len > max_chars) start = _compose_len - max_chars;
-    }
-    char tail[MAX_TEXT_LEN + 2];
-    snprintf(tail, sizeof(tail), "%s_", &_compose_buf[start]);
-    display.drawTextEllipsized(0, 10, display.width(), tail);
-
-    // Divider
-    display.drawRect(0, 20, display.width(), 1);
-
-    // Keyboard grid (5 rows x 10 cols, compact)
-    int cell_w = display.width() / KB_COLS;
-    int start_y = 22;
-    int row_h = 8;
-
-    for (uint8_t r = 0; r < KB_ROWS; r++) {
-      for (uint8_t c = 0; c < KB_COLS; c++) {
-        int idx = r * KB_COLS + c;
-        int x = c * cell_w;
-        int y = start_y + r * row_h;
-        bool selected = (r == _kb_row && c == _kb_col);
-
-        if (selected) {
-          display.setColor(UIColor::title_txt);
-          display.fillRect(x, y, cell_w, row_h);
-          display.setColor(UIColor::window_bkg);
-        } else {
-          display.setColor(UIColor::secondary_txt);
-        }
-
-        char ch = KB_CHARS[idx];
-        if (ch == '\x01') {
-          display.setCursor(x + 1, y + 1);
-          display.print("SND");
-        } else if (ch == '\x02') {
-          display.setCursor(x + 1, y + 1);
-          display.print(_caps ? "aa" : "AA");
-        } else if (ch == '\x03') {
-          display.setCursor(x + 1, y + 1);
-          display.print("GP");
-        } else if (ch == '\x04') {
-          display.setCursor(x + 1, y + 1);
-          display.print("ESC");
-        } else if (ch == ' ') {
-          display.setCursor(x + 2, y + 1);
-          display.print("_");
-        } else {
-          char display_ch = ch;
-          if (ch >= 'A' && ch <= 'Z' && !_caps) {
-            display_ch = ch + 32;  // lowercase
-          }
-          char s[2] = { display_ch, '\0' };
-          display.setCursor(x + (cell_w - display.getTextWidth(s)) / 2, y + 1);
-          display.print(s);
-        }
-      }
-    }
-    return 5000;
-  }
-
-  bool handleInput(char c) override {
-    if (c == KEY_UP) {
-      _kb_row = (_kb_row + KB_ROWS - 1) % KB_ROWS;
-      return true;
-    }
-    if (c == KEY_DOWN) {
-      _kb_row = (_kb_row + 1) % KB_ROWS;
-      return true;
-    }
-    if (c == KEY_LEFT) {
-      _kb_col = (_kb_col + KB_COLS - 1) % KB_COLS;
-      return true;
-    }
-    if (c == KEY_RIGHT) {
-      _kb_col = (_kb_col + 1) % KB_COLS;
-      return true;
-    }
-    if (c == KEY_ENTER) {
-      char ch = KB_CHARS[_kb_row * KB_COLS + _kb_col];
-      if (ch == '\x01') {
-        // SND: send the composed message (or save as preset)
-        if (_compose_len > 0 && _task->_preset_add_mode) {
-          // Save composed text as new preset
-          _task->_preset_add_mode = false;
-          int slot = findFreePresetSlot();
-          if (slot >= 0) {
-            strncpy(preset_buf[slot], _compose_buf, PRESET_MAX_LEN - 1);
-            preset_buf[slot][PRESET_MAX_LEN - 1] = '\0';
-            preset_messages[slot] = preset_buf[slot];
-            savePresetsToFile();
-            _task->showAlert("Preset saved!", 800);
-          }
-          reset();
-          _task->backToPage();
-          return true;
-        }
-        _task->_preset_add_mode = false;  // SND with no text also leaves add mode
-        if (_compose_len > 0) {
-          if (_dm_mode) {
-            uint32_t ts = the_mesh.getRTCClock()->getCurrentTimeUnique();
-            uint32_t expected_ack = 0;
-            uint32_t est_timeout = 0;
-            int result = the_mesh.sendMessageTracked(_dm_contact, ts, 0, _compose_buf, expected_ack, est_timeout);
-            the_mesh.registerExpectedAck(expected_ack, NULL);
-            // Note: DM sync to companion app not supported - protocol has no outgoing flag
-            _task->addToMsgLog("You", _compose_buf, true, 0, -1, _dm_contact.name, NULL, the_mesh.getLastSentHash(), expected_ack);
-            _task->notify(UIEventType::ack);
-            _task->showAlert(result > 0 ? "DM Sent!" : "DM failed", 800);
-          } else {
-            int ch_idx = (_channel_idx >= 0) ? _channel_idx : 0;
-            ChannelDetails ch_det;
-            if (the_mesh.getChannel(ch_idx, ch_det)) {
-              uint32_t ts = the_mesh.getRTCClock()->getCurrentTimeUnique();
-              bool ok = the_mesh.sendGroupMessage(ts, ch_det.channel,
-                            the_mesh.getNodePrefs()->node_name, _compose_buf, _compose_len);
-              the_mesh.queueSentChannelMessage(ch_idx, ts, _compose_buf, _compose_len);
-              _task->addToMsgLog("You", _compose_buf, true, 0, ch_idx, NULL, NULL, the_mesh.getLastSentHash());
-              _task->notify(UIEventType::ack);
-              _task->showAlert(ok ? "Sent!" : "Send failed", 800);
-            } else {
-              _task->showAlert("No channel", 800);
-            }
-          }
-        }
-        // Save target info before reset clears it
-        int ret_ch = _dm_mode ? -1 : ((_channel_idx >= 0) ? _channel_idx : 0);
-        char ret_dm[24] = "";
-        if (_dm_mode) strncpy(ret_dm, _dm_contact.name, 23);
-        reset();
-        _task->gotoMessagesScreenFiltered(ret_ch, ret_dm[0] ? ret_dm : NULL);
-        return true;
-      }
-      if (ch == '\x02') {
-        // SHIFT: toggle caps
-        _caps = !_caps;
-        return true;
-      }
-      if (ch == '\x03') {
-        // GPS paste: append current coordinates to compose buffer
-#if ENV_INCLUDE_GPS == 1
-        LocationProvider* nmea = sensors.getLocationProvider();
-        if (nmea != NULL && nmea->isValid()) {
-          char gps_str[32];
-          snprintf(gps_str, sizeof(gps_str), "%.6f,%.6f",
-                   nmea->getLatitude() / 1000000.0, nmea->getLongitude() / 1000000.0);
-          int gps_len = strlen(gps_str);
-          for (int gi = 0; gi < gps_len && _compose_len < MAX_TEXT_LEN - 1; gi++) {
-            _compose_buf[_compose_len++] = gps_str[gi];
-          }
-          _compose_buf[_compose_len] = '\0';
-        } else {
-          _task->showAlert("No GPS fix", 800);
-        }
-#else
-        _task->showAlert("GPS not enabled", 800);
-#endif
-        return true;
-      }
-      if (ch == '\x04') {
-        // ESC: exit compose immediately
-        _task->_preset_add_mode = false;
-        reset();
-        _task->backToPage();
-        return true;
-      }
-      // Append character (apply case for letters)
-      if (_compose_len < MAX_TEXT_LEN - 1) {
-        char typed = ch;
-        if (ch >= 'A' && ch <= 'Z' && !_caps) {
-          typed = ch + 32;  // lowercase
-        }
-        _compose_buf[_compose_len++] = typed;
-        _compose_buf[_compose_len] = '\0';
-      }
-      return true;
-    }
-    if (c == KEY_CANCEL) {
-      // Backspace, or cancel if empty
-      if (_compose_len > 0) {
-        _compose_len--;
-        _compose_buf[_compose_len] = '\0';
-      } else {
-        _task->_preset_add_mode = false;
-        reset();
-        _task->backToPage();
-      }
-      return true;
-    }
-    return false;
-  }
-};
-
-class ContactSelectScreen : public UIScreen {
-  UITask* _task;
-  uint8_t _contact_sel;
-  int _num_filtered;
-  bool _gps_mode;  // true = send GPS DM, false = compose DM
-
-  // Filtered index map: maps display position -> actual contact index
-  // Only includes ADV_TYPE_CHAT contacts (not repeaters, rooms, sensors)
-  #define MAX_FILTERED_CONTACTS 64
-  uint16_t _filtered[MAX_FILTERED_CONTACTS];
-
-  void rebuildFiltered() {
-    _num_filtered = 0;
-    int total = the_mesh.getNumContacts();
-    ContactInfo ci;
-    for (int i = 0; i < total && _num_filtered < MAX_FILTERED_CONTACTS; i++) {
-      if (the_mesh.getSavedContact(i, ci) && ci.type == ADV_TYPE_CHAT) {
-        _filtered[_num_filtered++] = i;
-      }
-    }
-    if (_contact_sel >= _num_filtered) _contact_sel = 0;
-  }
-
-public:
-  ContactSelectScreen(UITask* task) : _task(task), _contact_sel(0), _num_filtered(0), _gps_mode(false) {}
-
-  void setGPSMode(bool gps) { _gps_mode = gps; }
-
-  int render(DisplayDriver& display) override {
-    rebuildFiltered();
-
-    display.setTextSize(1);
-    display.setColor(UIColor::title_txt);
-    char hdr[32];
-    if (_gps_mode) {
-      snprintf(hdr, sizeof(hdr), "-- GPS DM (%d) --", _num_filtered);
-    } else {
-      snprintf(hdr, sizeof(hdr), "-- Contacts (%d) --", _num_filtered);
-    }
-    display.drawTextCentered(display.width() / 2, 18, hdr);
-
-    if (_num_filtered == 0) {
-      display.setColor(UIColor::secondary_txt);
-      display.drawTextCentered(display.width() / 2, 38, "No contacts");
-    } else {
-      int visible = 3;
-      int scroll_top = 0;
-      if (_contact_sel >= visible) scroll_top = _contact_sel - visible + 1;
-      if (scroll_top > _num_filtered - visible) scroll_top = _num_filtered - visible;
-      if (scroll_top < 0) scroll_top = 0;
-
-      int y = 30;
-      ContactInfo ci;
-      for (int i = scroll_top; i < scroll_top + visible && i < _num_filtered; i++, y += 10) {
-        if (i == _contact_sel) {
-          display.setColor(UIColor::title_txt);
-          display.setCursor(0, y);
-          display.print(">");
-        }
-        display.setColor(i == _contact_sel ? UIColor::title_txt : UIColor::secondary_txt);
-        if (the_mesh.getSavedContact(_filtered[i], ci)) {
-          // Ellipsize: a long name must not wrap onto the row below
-          display.drawTextEllipsized(8, y, display.width() - 8, ci.name);
-        }
-      }
-    }
-    return 5000;
-  }
-
-  bool handleInput(char c) override {
-    if (_num_filtered == 0) {
-      if (c == KEY_CANCEL || c == KEY_ENTER) {
-        _task->_preset_pending = false;
-        _task->backToPage();
-        return true;
-      }
-      return false;
-    }
-    if (c == KEY_UP) {
-      _contact_sel = (_contact_sel + _num_filtered - 1) % _num_filtered;
-      return true;
-    }
-    if (c == KEY_DOWN) {
-      _contact_sel = (_contact_sel + 1) % _num_filtered;
-      return true;
-    }
-    if (c == KEY_ENTER) {
-      ContactInfo ci;
-      if (the_mesh.getSavedContact(_filtered[_contact_sel], ci)) {
-        if (_task->_preset_pending) {
-          // Send pending preset as DM to selected contact
-          _task->sendPresetDM(ci);
-        } else if (_gps_mode) {
-          _task->sendGPSDM(ci);
-        } else {
-          _task->startDMCompose(ci);
-        }
-      }
-      return true;
-    }
-    if (c == KEY_CANCEL) {
-      _task->_preset_pending = false;
-      _task->backToPage();
-      return true;
-    }
-    return false;
-  }
-};
-
-class ChannelSelectScreen : public UIScreen {
-  UITask* _task;
-  uint8_t _channel_sel;
-  int _num_channels;
-
-public:
-  ChannelSelectScreen(UITask* task) : _task(task), _channel_sel(0), _num_channels(0) {}
-
-  int render(DisplayDriver& display) override {
-    // Count available channels
-    _num_channels = 0;
-    ChannelDetails ch;
-    while (_num_channels < 40 && the_mesh.getChannel(_num_channels, ch)) {
-      _num_channels++;
-    }
-
-    display.setTextSize(1);
-    display.setColor(UIColor::title_txt);
-    char hdr[32];
-    snprintf(hdr, sizeof(hdr), "-- Channels (%d) --", _num_channels);
-    display.drawTextCentered(display.width() / 2, 18, hdr);
-
-    if (_num_channels == 0) {
-      display.setColor(UIColor::secondary_txt);
-      display.drawTextCentered(display.width() / 2, 38, "No channels");
-    } else {
-      if (_channel_sel >= _num_channels) _channel_sel = 0;
-      int visible = 3;
-      int scroll_top = 0;
-      if (_channel_sel >= visible) scroll_top = _channel_sel - visible + 1;
-      if (scroll_top > _num_channels - visible) scroll_top = _num_channels - visible;
-      if (scroll_top < 0) scroll_top = 0;
-
-      int y = 30;
-      for (int i = scroll_top; i < scroll_top + visible && i < _num_channels; i++, y += 10) {
-        if (i == _channel_sel) {
-          display.setColor(UIColor::title_txt);
-          display.setCursor(0, y);
-          display.print(">");
-        }
-        display.setColor(i == _channel_sel ? UIColor::title_txt : UIColor::secondary_txt);
-        ChannelDetails cd;
-        if (the_mesh.getChannel(i, cd)) {
-          // Ellipsize: a long channel name must not wrap onto the row below
-          if (cd.name[0] == '#') {
-            display.drawTextEllipsized(8, y, display.width() - 8, cd.name);
-          } else {
-            char label[36];
-            snprintf(label, sizeof(label), "#%s", cd.name);
-            display.drawTextEllipsized(8, y, display.width() - 8, label);
-          }
-        }
-      }
-    }
-    return 5000;
-  }
-
-  bool handleInput(char c) override {
-    if (_num_channels == 0) {
-      if (c == KEY_CANCEL || c == KEY_ENTER) {
-        _task->_preset_pending = false;
-        _task->backToPage();
-        return true;
-      }
-      return false;
-    }
-    if (c == KEY_UP) {
-      _channel_sel = (_channel_sel + _num_channels - 1) % _num_channels;
-      return true;
-    }
-    if (c == KEY_DOWN) {
-      _channel_sel = (_channel_sel + 1) % _num_channels;
-      return true;
-    }
-    if (c == KEY_ENTER) {
-      if (_task->_preset_pending) {
-        // Send pending preset to selected channel
-        _task->sendPresetToChannel(_channel_sel);
-        return true;
-      }
-      ChannelDetails cd;
-      if (the_mesh.getChannel(_channel_sel, cd)) {
-        _task->startChannelCompose(_channel_sel, cd.name);
-      }
-      return true;
-    }
-    if (c == KEY_CANCEL) {
-      _task->_preset_pending = false;
-      _task->backToPage();
-      return true;
-    }
-    return false;
-  }
-};
-
 // The home page: fills a DashModel from the firmware's state, Dashboard.cpp draws it.
 class DashboardScreen : public UIScreen {
   UITask* _task;
   HomeScreen* _home;
   DashPanel _focus;
 
-  static bool sameConversation(const UITask::MessageLogEntry& a, const UITask::MessageLogEntry& b) {
-    if (a.channel_idx >= 0 || b.channel_idx >= 0) return a.channel_idx == b.channel_idx;
-    return strcmp(a.contact_name, b.contact_name) == 0;
-  }
-
   // The conversations (channels and contacts) that received something last
   void fillMessages(DashModel& m, DisplayDriver& display, uint32_t now) {
     m.unread = _task->getMsgCount();
-    const UITask::MessageLogEntry* shown[DASH_MAX_MESSAGES];
+    const MessageLogEntry* shown[DASH_MAX_MESSAGES];
     for (int i = 0; i < _task->_msg_log_count && m.message_count < DASH_MAX_MESSAGES; i++) {
-      const UITask::MessageLogEntry& e = _task->_msg_log[(_task->_msg_log_next - 1 - i + MSG_LOG_SIZE) % MSG_LOG_SIZE];
+      const MessageLogEntry& e = _task->_msg_log[(_task->_msg_log_next - 1 - i + MSG_LOG_SIZE) % MSG_LOG_SIZE];
       if (e.is_sent) continue;
       bool seen = false;
-      for (int k = 0; k < m.message_count; k++) seen |= sameConversation(*shown[k], e);
+      for (int k = 0; k < m.message_count; k++) seen |= convSame(shown[k]->conv, e.conv);
       if (seen) continue;
 
       shown[m.message_count] = &e;
@@ -6584,8 +4398,11 @@ public:
       _task->gotoMenu(false);
     } else if (c == KEY_ENTER) {
       uint8_t page = HomeScreen::SETTINGS;
-      if (_focus == DASH_MESSAGES) page = HomeScreen::MESSAGES;
-      else if (_focus == DASH_SIGNALS) page = HomeScreen::SIGNALS;
+      if (_focus == DASH_MESSAGES) {
+        _task->openMessages(this);
+        return true;
+      }
+      if (_focus == DASH_SIGNALS) page = HomeScreen::SIGNALS;
 #if ENV_INCLUDE_GPS == 1
       else if (_focus == DASH_POSITION) page = HomeScreen::GPS;
 #endif
@@ -6637,8 +4454,7 @@ class MenuScreen : public UIScreen {
 
   void perform(MenuAction action) {
     switch (action) {
-      case ACT_MESSAGES:  _task->openPage(HomeScreen::MESSAGES, this); return;
-      case ACT_QUICK_MSG: _task->openPage(HomeScreen::PRESETS, this); return;
+      case ACT_MESSAGES:  _task->openMessages(this); return;
       case ACT_CONTACTS:  _task->openPage(HomeScreen::TRACE, this); return;
       case ACT_SIGNALS:   _task->openPage(HomeScreen::SIGNALS, this); return;
       case ACT_NEARBY:    _task->openPage(HomeScreen::NEARBY, this); return;
@@ -6732,16 +4548,6 @@ public:
   }
 };
 
-// QWERTY keyboard layout
-// \x01=SND  \x02=SHIFT  \x04=ESC  (back button = backspace)
-const char ComposeScreen::KB_CHARS[KB_ROWS * KB_COLS] = {
-  'Q','W','E','R','T','Y','U','I','O','P',
-  'A','S','D','F','G','H','J','K','L',' ',
-  'Z','X','C','V','B','N','M',',','.','-',
-  '0','1','2','3','4','5','6','7','8','9',
-  '\x02','@','!','?','#','\'',':','\x03','\x04','\x01'
-};
-
 void UITask::begin(DisplayDriver* display, SensorManager* sensors, NodePrefs* node_prefs, MultiSerialInterface* serial,
                    BaseChatMesh*, uint32_t, const char*, const char*)
 {
@@ -6782,7 +4588,7 @@ void UITask::begin(DisplayDriver* display, SensorManager* sensors, NodePrefs* no
   ui_started_at = millis();
   _alert_expiry = 0;
 
-  loadPresetsFromFile();
+  quickRepliesLoad();
   loadKnownRepeaters(this);
 
 #if defined(NRF52_PLATFORM)
@@ -6801,9 +4607,7 @@ void UITask::begin(DisplayDriver* display, SensorManager* sensors, NodePrefs* no
 
   splash = new SplashScreen(this);
   home = new HomeScreen(this, &rtc_clock, sensors, node_prefs);
-  compose = new ComposeScreen(this);
-  contact_select = new ContactSelectScreen(this);
-  channel_select = new ChannelSelectScreen(this);
+  messages = new MessagesScreen(this, display);
   dashboard = new DashboardScreen(this, (HomeScreen*)home);
   menu = new MenuScreen(this, (HomeScreen*)home);
   _page_return = dashboard;
@@ -6877,7 +4681,7 @@ void UITask::onMessageRecv(mesh::Packet *pkt, const ContactInfo &from, uint8_t t
   // we only want to show text messages on display, not cli data
   if (!(txt_type == TXT_TYPE_PLAIN || txt_type == TXT_TYPE_SIGNED_PLAIN)) return;
 
-  newMsg(pkt->isRouteFlood() ? pkt->path_len : 0xFF, from.name, text, -1, pkt->path);
+  newMsg(pkt->isRouteFlood() ? pkt->path_len : 0xFF, from.name, text, -1, pkt->path, from.id.pub_key);
   // Gate beep/vibration by iOS-synced notification rules (per-contact rule, falling back to global)
   if (the_mesh.shouldNotifyForContact(from.id.pub_key, text) && shouldBeep()) {
     notify(UIEventType::contactMessage);
@@ -6886,7 +4690,7 @@ void UITask::onMessageRecv(mesh::Packet *pkt, const ContactInfo &from, uint8_t t
 
 void UITask::onChannelMessageRecv(mesh::Packet *pkt, ChannelDetails& channel_details, const char* text) {
   int channel_idx = the_mesh.findChannelIdx(channel_details.channel);
-  newMsg(pkt->isRouteFlood() ? pkt->path_len : 0xFF, channel_details.name, text, channel_idx, pkt->path);
+  newMsg(pkt->isRouteFlood() ? pkt->path_len : 0xFF, channel_details.name, text, channel_idx, pkt->path, NULL);
   // Gate beep/vibration by iOS-synced notification rules (per-channel rule, falling back to global)
   if (the_mesh.shouldNotifyForChannel(channel_idx, text) && shouldBeep()) {
     notify(UIEventType::channelMessage);
@@ -6897,13 +4701,11 @@ void UITask::onDiscoveredContact(ContactInfo &contact, bool is_new, uint8_t path
   if (!hasConnection()) notify(UIEventType::newContactMessage);
 }
 
-void UITask::newMsg(uint8_t path_len, const char* from_name, const char* text, int channel_idx, const uint8_t* path) {
-  _unread_ui++;
-
+void UITask::newMsg(uint8_t path_len, const char* from_name, const char* text, int channel_idx, const uint8_t* path, const uint8_t* contact_key) {
   // For DMs (path_len=0xFF), from_name is the contact name
   // For channel msgs (channel_idx>=0), from_name is the channel name
   const char* dm_contact = (channel_idx < 0) ? from_name : NULL;
-  addToMsgLog(from_name, text, false, path_len, channel_idx, dm_contact, path);
+  addToMsgLog(from_name, text, false, path_len, channel_idx, dm_contact, path, NULL, 0, contact_key);
   // Don't switch screens — just update the unread count (dashboard, status bar and menu)
 
   if (_display != NULL) {
@@ -6923,7 +4725,7 @@ void UITask::userLedHandler() {
   if (cur_time > next_led_change) {
     if (led_state == 0) {
       led_state = 1;
-      if (_unread_ui > 0) {
+      if (getMsgCount() > 0) {
         last_led_increment = LED_ON_MSG_MILLIS;
       } else {
         last_led_increment = LED_ON_MILLIS;
@@ -6958,8 +4760,7 @@ void UITask::gotoMenu(bool keep_position) {
 
 void UITask::leavePage() {
   ((HomeScreen*)home)->resetModes();
-  _preset_pending = false;
-  _preset_add_mode = false;
+  messages->reset();
 }
 
 // Opens a page at its top level. Back from there returns to `from`: the dashboard or the menu.
@@ -6970,6 +4771,34 @@ void UITask::openPage(uint8_t page, UIScreen* from) {
   hs->_page_active = true;
   _page_return = from;
   guardEnter();   // also when another page was already shown
+  setCurrScreen(home);
+}
+
+// The conversations. Back from there returns to `from`: the dashboard or the menu.
+void UITask::openMessages(UIScreen* from) {
+  leavePage();
+  messages->open();
+  _page_return = from;
+  setCurrScreen(messages);
+}
+
+void UITask::showMessages() { setCurrScreen(messages); }
+void UITask::replyTo(const ContactInfo& contact) { messages->openReply(contact); }
+void UITask::askLocation(const ContactInfo& contact) { messages->openLocation(contact); }
+
+bool UITask::drawStatusBar(DisplayDriver& display) { return ((HomeScreen*)home)->drawTopBar(display); }
+int32_t UITask::tzSecs() const { return ((HomeScreen*)home)->tzSecs(); }
+int UITask::sortedPeople(uint16_t* out, int max) { return HomeScreen::sortContacts(out, max, 1); }
+
+// A path search that was started from a message: its result is shown on the Contacts page
+void UITask::showPathSearch(const ContactInfo& contact, uint32_t est_timeout) {
+  HomeScreen* hs = (HomeScreen*)home;
+  hs->resetModes();
+  hs->_page = HomeScreen::TRACE;
+  hs->_page_active = true;
+  hs->_ct_action_sel = 0;
+  memcpy(hs->_ct_action_key, contact.id.pub_key, PUB_KEY_SIZE);   // card shown when the result closes
+  hs->startPathWait(contact, est_timeout);
   setCurrScreen(home);
 }
 
@@ -6990,92 +4819,14 @@ void UITask::openQuickActions() {
 void UITask::gotoWeatherAlerts() {
   HomeScreen* hs = (HomeScreen*)home;
   UIScreen* on = curr == menu ? ((MenuScreen*)menu)->underlying() : curr;
-  if (on != dashboard && on != menu && on != home) return;   // composing or picking something: leave it be
+  if (on != dashboard && on != menu && on != home && on != messages) return;
+  if (on == messages && !messages->isIdle()) return;   // writing or picking something: leave it be
   if (on == home && hs->isInSubState()) return;
   openPage(HomeScreen::WEATHER, dashboard);
   hs->_wx_view = HomeScreen::WXV_ALERTS;
   hs->_wx_sel = 0;
 }
 #endif
-
-void UITask::gotoMessagesScreenFiltered(int channel_idx, const char* dm_name) {
-  HomeScreen* hs = (HomeScreen*)home;
-  hs->_page = HomeScreen::MESSAGES;
-  hs->_page_active = true;
-  hs->resetMsgList();   // also selects the "All" tab
-  // Rebuild filters and find the matching tab
-  hs->rebuildMsgFilters();
-  for (int i = 1; i < hs->_msg_filter_count; i++) {
-    int fval = hs->_msg_filter_channels[i];
-    if (channel_idx >= 0 && fval == channel_idx) {
-      hs->_msg_filter = i;
-      break;
-    }
-    if (dm_name && fval <= -2) {
-      int dm_idx = -fval - 2;
-      if (dm_idx >= 0 && dm_idx < 4 && strcmp(hs->_msg_filter_dm_names[dm_idx], dm_name) == 0) {
-        hs->_msg_filter = i;
-        break;
-      }
-    }
-  }
-  setCurrScreen(home);
-}
-
-void UITask::gotoComposeScreen() {
-  ((ComposeScreen*)compose)->reset();
-  setCurrScreen(compose);
-}
-
-void UITask::gotoContactSelect(bool gps_mode) {
-  ((ContactSelectScreen*)contact_select)->setGPSMode(gps_mode);
-  setCurrScreen(contact_select);
-}
-
-void UITask::gotoChannelSelect() {
-  setCurrScreen(channel_select);
-}
-
-void UITask::startDMCompose(const ContactInfo& contact, const char* prefill_text) {
-  ((ComposeScreen*)compose)->reset();
-  ((ComposeScreen*)compose)->setDMTarget(contact);
-  if (prefill_text) ((ComposeScreen*)compose)->prefill(prefill_text);
-  setCurrScreen(compose);
-}
-
-void UITask::startChannelCompose(int channel_idx, const char* channel_name, const char* prefill_text) {
-  ((ComposeScreen*)compose)->reset();
-  ((ComposeScreen*)compose)->setChannel(channel_idx, channel_name);
-  if (prefill_text) ((ComposeScreen*)compose)->prefill(prefill_text);
-  setCurrScreen(compose);
-}
-
-void UITask::sendGPSDM(const ContactInfo& contact) {
-#if ENV_INCLUDE_GPS == 1
-  LocationProvider* nmea = _sensors->getLocationProvider();
-  if (nmea != NULL && nmea->isValid()) {
-    char gps_text[48];
-    snprintf(gps_text, sizeof(gps_text), "GPS: %.6f, %.6f",
-             nmea->getLatitude() / 1000000.0, nmea->getLongitude() / 1000000.0);
-    uint32_t ts = the_mesh.getRTCClock()->getCurrentTimeUnique();
-    uint32_t expected_ack = 0;
-    uint32_t est_timeout = 0;
-    int result = the_mesh.sendMessageTracked(contact, ts, 0, gps_text, expected_ack, est_timeout);
-    the_mesh.registerExpectedAck(expected_ack, NULL);
-    // Note: DM sync to companion app not supported - protocol has no outgoing flag
-    addToMsgLog("You", gps_text, true, 0, -1, contact.name, NULL, the_mesh.getLastSentHash(), expected_ack);
-    notify(UIEventType::ack);
-    showAlert(result > 0 ? "GPS DM Sent!" : "GPS DM failed", 800);
-    gotoMessagesScreenFiltered(-1, contact.name);
-    return;
-  } else {
-    showAlert("No GPS fix", 800);
-  }
-#else
-  showAlert("GPS not enabled", 800);
-#endif
-  backToPage();
-}
 
 void UITask::sendAdvert() {
   notify(UIEventType::ack);
@@ -7088,46 +4839,6 @@ void UITask::sendAdvert() {
   } else {
     showAlert("Advert failed..", 1000);
   }
-}
-
-void UITask::sendPresetToChannel(int channel_idx) {
-  if (!_preset_pending || _pending_preset[0] == '\0') {
-    _preset_pending = false;
-    backToPage();
-    return;
-  }
-  ChannelDetails ch;
-  if (the_mesh.getChannel(channel_idx, ch)) {
-    uint32_t ts = the_mesh.getRTCClock()->getCurrentTimeUnique();
-    bool ok = the_mesh.sendGroupMessage(ts, ch.channel,
-                  the_mesh.getNodePrefs()->node_name, _pending_preset, strlen(_pending_preset));
-    the_mesh.queueSentChannelMessage(channel_idx, ts, _pending_preset, strlen(_pending_preset));
-    addToMsgLog("You", _pending_preset, true, 0, channel_idx, NULL, NULL, the_mesh.getLastSentHash());
-    notify(UIEventType::ack);
-    showAlert(ok ? "Sent!" : "Send failed", 800);
-  } else {
-    showAlert("No channel", 800);
-  }
-  _preset_pending = false;
-  gotoMessagesScreenFiltered(channel_idx, NULL);
-}
-
-void UITask::sendPresetDM(const ContactInfo& contact) {
-  if (!_preset_pending || _pending_preset[0] == '\0') {
-    _preset_pending = false;
-    backToPage();
-    return;
-  }
-  uint32_t ts = the_mesh.getRTCClock()->getCurrentTimeUnique();
-  uint32_t expected_ack = 0;
-  uint32_t est_timeout = 0;
-  int result = the_mesh.sendMessageTracked(contact, ts, 0, _pending_preset, expected_ack, est_timeout);
-  the_mesh.registerExpectedAck(expected_ack, NULL);
-  addToMsgLog("You", _pending_preset, true, 0, -1, contact.name, NULL, the_mesh.getLastSentHash(), expected_ack);
-  notify(UIEventType::ack);
-  showAlert(result > 0 ? "DM Sent!" : "DM failed", 800);
-  _preset_pending = false;
-  gotoMessagesScreenFiltered(-1, contact.name);
 }
 
 void UITask::logPacket(uint8_t payload_type, uint8_t path_len, const uint8_t* path, int16_t rssi, int8_t snr_x4, uint8_t route_type, uint8_t payload_len) {
@@ -7154,40 +4865,29 @@ void UITask::logPacket(uint8_t payload_type, uint8_t path_len, const uint8_t* pa
   if (_pkt_log_count < PACKET_LOG_SIZE) _pkt_log_count++;
 }
 
-void UITask::addToMsgLog(const char* origin, const char* text, bool is_sent, uint8_t path_len, int channel_idx, const char* contact_name, const uint8_t* path, const uint8_t* packet_hash, uint32_t expected_ack) {
-  // When the log is full the oldest message is overwritten and the rest move down one:
-  // keep the list cursor, or an open detail view (and its reply target), on the same message.
-  HomeScreen* hs = (HomeScreen*)home;
-  if (hs && hs->_msg_sel != 0xFF && _msg_log_count == MSG_LOG_SIZE && hs->msgPassesFilter(MSG_LOG_SIZE - 1)) {
-    if (hs->_msg_sel > 0) {
-      hs->_msg_sel--;
-    } else if (hs->_msg_detail) {   // the open message itself is going away
-      hs->_msg_detail = false;
-      hs->_msg_reply_menu = false;
-      hs->_msg_detail_scroll = 0;
-      hs->_path_sel = -1;
-    }
-  }
-
+void UITask::addToMsgLog(const char* origin, const char* text, bool is_sent, uint8_t path_len, int channel_idx, const char* contact_name, const uint8_t* path, const uint8_t* packet_hash, uint32_t expected_ack, const uint8_t* contact_key) {
   auto& entry = _msg_log[_msg_log_next];
+  entry.serial = ++_msg_serial;
+  entry.unread = !is_sent;
   entry.timestamp = the_mesh.getRTCClock()->getCurrentTime();
   strncpy(entry.origin, origin, sizeof(entry.origin) - 1);
   entry.origin[sizeof(entry.origin) - 1] = '\0';
   strncpy(entry.text, text, sizeof(entry.text) - 1);
   entry.text[sizeof(entry.text) - 1] = '\0';
   entry.is_sent = is_sent;
+  entry.resent = false;
   // path_len is the encoded packet path_length byte: low 6 bits = hop count, top 2 bits = hash_size - 1
   // 0xFF is the DM sentinel; we store decoded hop count in entry.path_len (or 0xFF for DM)
   uint8_t hop_count = (path_len == 0xFF) ? 0 : (path_len & 0x3F);
   uint8_t hash_size = (path_len == 0xFF) ? 1 : ((path_len >> 6) + 1);
   entry.path_len = (path_len == 0xFF) ? 0xFF : hop_count;
   entry.path_hash_size = hash_size;
-  entry.channel_idx = channel_idx;
-  if (contact_name) {
-    strncpy(entry.contact_name, contact_name, sizeof(entry.contact_name) - 1);
-    entry.contact_name[sizeof(entry.contact_name) - 1] = '\0';
+  if (channel_idx >= 0) {
+    ChannelDetails ch;
+    bool known = the_mesh.getChannel(channel_idx, ch);
+    entry.conv = convChannel(channel_idx, known ? ch.channel.secret : NULL, known ? ch.name : origin);
   } else {
-    entry.contact_name[0] = '\0';
+    entry.conv = convPerson(contact_key, contact_name);
   }
   // Store full hash bytes for each hop so the detail view can show 2-/3-byte hashes
   uint16_t total_bytes = (uint16_t)hop_count * hash_size;
@@ -7228,23 +4928,40 @@ void UITask::addToMsgLog(const char* origin, const char* text, bool is_sent, uin
     _auto_ping_pending = false;
   }
   entry.expected_ack = expected_ack;
+  memset(entry.older_acks, 0, sizeof(entry.older_acks));
   entry.delivered = false;
 
   _msg_log_next = (_msg_log_next + 1) % MSG_LOG_SIZE;
   if (_msg_log_count < MSG_LOG_SIZE) _msg_log_count++;
 }
 
-void UITask::updateMsgLogRetry(const char* text, const char* contact_name, const uint8_t* packet_hash, uint32_t expected_ack) {
+// The messages, newest first
+ConvLog UITask::msgLog() {
+  return { (uint8_t)_msg_log_count, [](void* ctx, uint8_t pos) -> const ConvEntry* {
+    UITask* t = (UITask*)ctx;
+    return &t->_msg_log[(t->_msg_log_next - 1 - pos + MSG_LOG_SIZE) % MSG_LOG_SIZE];
+  }, this };
+}
+
+int UITask::getMsgCount() { return convUnread(msgLog()); }
+
+void UITask::markRead(const ConvId& conv) {
+  for (int i = 0; i < _msg_log_count; i++) {
+    if (convSame(_msg_log[i].conv, conv)) _msg_log[i].unread = false;
+  }
+}
+
+void UITask::updateMsgLogRetry(const char* text, const char* contact_name, const uint8_t* packet_hash, uint32_t expected_ack, const uint8_t* contact_key) {
+  ConvId to = convPerson(contact_key, contact_name);
   for (int i = 0; i < _msg_log_count; i++) {
     int idx = (_msg_log_next - 1 - i + MSG_LOG_SIZE) % MSG_LOG_SIZE;
     auto& entry = _msg_log[idx];
     if (!entry.is_sent) continue;
-    if (entry.channel_idx >= 0) continue; // skip channel messages
-    if (contact_name && strcmp(entry.contact_name, contact_name) != 0) continue;
+    if (!convSame(entry.conv, to)) continue;
     if (strcmp(entry.text, text) != 0) continue;
     // Found matching entry — update for retry
     if (packet_hash) memcpy(entry.packet_hash, packet_hash, MAX_HASH_SIZE);
-    entry.expected_ack = expected_ack;
+    entry.addExpectedAck(expected_ack);
     entry.tx_count++;
     entry.heard_repeats = 0;
     entry.repeat_path_len = 0;
@@ -7252,7 +4969,7 @@ void UITask::updateMsgLogRetry(const char* text, const char* contact_name, const
     return;
   }
   // No match found — add as new entry
-  addToMsgLog("You", text, true, 0, -1, contact_name, NULL, packet_hash, expected_ack);
+  addToMsgLog("You", text, true, 0, -1, contact_name, NULL, packet_hash, expected_ack, contact_key);
 }
 
 void UITask::onAckReceived(uint32_t ack_hash, int16_t rssi, int8_t snr_x4) {
@@ -7261,8 +4978,8 @@ void UITask::onAckReceived(uint32_t ack_hash, int16_t rssi, int8_t snr_x4) {
     int idx = (_msg_log_next - 1 - i + MSG_LOG_SIZE) % MSG_LOG_SIZE;
     auto& entry = _msg_log[idx];
     if (!entry.is_sent) continue;
-    if (entry.channel_idx >= 0) continue;
-    if (entry.expected_ack == ack_hash) {
+    if (entry.isChannel()) continue;
+    if (entry.isAckedBy(ack_hash)) {
       entry.delivered = true;
       if (rssi != 0) {
         entry.rssi = rssi;
@@ -7684,6 +5401,30 @@ bool UITask::isButtonPressed() const {
 #endif
 }
 
+// Holding a direction on the keyboard repeats it. Returns the key when it is time, else 0.
+char UITask::repeatDirection() {
+#if UI_HAS_JOYSTICK
+  static const struct { MomentaryButton* btn; uint8_t key; } dirs[] = {
+    { &joystick_left, KEY_LEFT }, { &joystick_right, KEY_RIGHT }, { &joystick_up, KEY_UP }, { &joystick_down, KEY_DOWN },
+  };
+  bool active = curr == messages && messages->isTyping() && _display != NULL && _display->isOn();
+  for (auto& d : dirs) {
+    if (!active || !d.btn->isPressed()) continue;
+    if (_held_dir != d.key) {
+      _held_dir = d.key;
+      _next_repeat = millis() + KEY_REPEAT_DELAY_MILLIS;
+    } else if ((long)(millis() - _next_repeat) >= 0) {
+      _next_repeat = millis() + KEY_REPEAT_MILLIS;
+      d.btn->cancelClick();   // no click on release and no long press for this hold
+      return d.key;
+    }
+    return 0;
+  }
+  _held_dir = 0;
+#endif
+  return 0;
+}
+
 void UITask::loop() {
 #if defined(NRF52_PLATFORM)
   NRF_WDT->RR[0] = WDT_RR_RR_Reload;   // feed the watchdog (started in begin())
@@ -7696,7 +5437,7 @@ void UITask::loop() {
     c = checkDisplayOn(KEY_ENTER);
   } else if (ev == BUTTON_EVENT_LONG_PRESS) {
     c = handleLongPress(KEY_ENTER);
-    if (c != 0 && curr != compose) {
+    if (c != 0 && !(curr == messages && messages->isKeyboard())) {
       openQuickActions();
       c = 0;
     }
@@ -7731,10 +5472,11 @@ void UITask::loop() {
   } else if (ev == BUTTON_EVENT_LONG_PRESS) {
     // Home from anywhere, except that a message being written is never thrown away. Never CLI
     // rescue: that is for the joystick, and nothing happens here while it would apply.
-    if (millis() - ui_started_at >= RESCUE_WINDOW_MILLIS && checkDisplayOn(KEY_CANCEL) != 0 && !(curr == compose && ((ComposeScreen*)compose)->hasText())) {
+    if (millis() - ui_started_at >= RESCUE_WINDOW_MILLIS && checkDisplayOn(KEY_CANCEL) != 0 && !(curr == messages && messages->hasDraft())) {
       gotoDashboard();
     }
   }
+  if (c == 0) c = repeatDirection();
 #elif defined(PIN_USER_BTN)
   int ev = user_btn.check();
   if (ev == BUTTON_EVENT_CLICK) {
@@ -8263,7 +6005,7 @@ void UITask::startSignalProbe(bool manual) {
     if (manual) showAlert("Busy, try again", 1200);
     return;
   }
-  if (curr == compose || curr == contact_select || curr == channel_select) return;
+  if (curr == messages && !messages->isIdle()) return;
 
   // Start discovery scan
   _probe_scan_tag = random(1, 0x7FFFFFFF);

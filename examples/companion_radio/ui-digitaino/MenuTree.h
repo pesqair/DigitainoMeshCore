@@ -8,7 +8,6 @@
 enum MenuAction : uint8_t {
   ACT_NONE,
   ACT_MESSAGES,
-  ACT_QUICK_MSG,
   ACT_CONTACTS,
   ACT_SIGNALS,
   ACT_NEARBY,

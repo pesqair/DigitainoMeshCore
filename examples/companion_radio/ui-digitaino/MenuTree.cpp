@@ -5,7 +5,7 @@
 using namespace uikit;
 
 // Indexes into MENUS. The first two match MenuRoot.
-enum MenuId : uint8_t { M_MAIN = MENU_MAIN, M_QUICK = MENU_QUICK_ACTIONS, M_MESSAGES, M_NODES, M_LOCATION, M_RADIO };
+enum MenuId : uint8_t { M_MAIN = MENU_MAIN, M_QUICK = MENU_QUICK_ACTIONS, M_NODES, M_LOCATION, M_RADIO };
 
 struct MenuItem {
   const char* label;
@@ -20,7 +20,7 @@ struct MenuDef {
 };
 
 static const MenuItem MAIN_ITEMS[] = {
-  { "Messages",   ACT_NONE,      M_MESSAGES },
+  { "Messages",   ACT_MESSAGES,  0 },
   { "Mesh nodes", ACT_NONE,      M_NODES },
   { "Weather",    ACT_WEATHER,   0 },
   { "Location",   ACT_NONE,      M_LOCATION },
@@ -36,11 +36,6 @@ static const MenuItem QUICK_ITEMS[] = {
   { "Signal probe", ACT_PROBE,       0 },
   { "Send advert",  ACT_ADVERT,      0 },
   { "Power off",    ACT_POWER_OFF,   0 },
-};
-
-static const MenuItem MESSAGES_ITEMS[] = {
-  { "Chats",          ACT_MESSAGES,  0 },
-  { "Quick messages", ACT_QUICK_MSG, 0 },
 };
 
 static const MenuItem NODES_ITEMS[] = {
@@ -65,7 +60,6 @@ static const MenuItem RADIO_ITEMS[] = {
 static const MenuDef MENUS[] = {   // indexed by MenuId
   MENU_DEF("Menu", MAIN_ITEMS),
   MENU_DEF("Quick actions", QUICK_ITEMS),
-  MENU_DEF("Messages", MESSAGES_ITEMS),
   MENU_DEF("Mesh nodes", NODES_ITEMS),
   MENU_DEF("Location", LOCATION_ITEMS),
   MENU_DEF("Radio", RADIO_ITEMS),
@@ -122,10 +116,7 @@ void renderMenu(DisplayDriver& d, const MenuState& s, const MenuContext& ctx) {
     const MenuItem* it = visibleItem(def, ctx, list.top + row);
     if (!it) break;
     buf[0] = 0;
-    if (it->submenu == M_MESSAGES && ctx.unread > 0) {
-      if (ctx.unread > 99) strcpy(buf, "99+");
-      else snprintf(buf, sizeof(buf), "%u", (unsigned)ctx.unread);
-    }
+    if (it->action == ACT_MESSAGES) formatUnread(buf, sizeof(buf), ctx.unread);
     drawListRow(d, row, list.top + row == list.sel, itemLabel(*it, ctx), buf);
   }
 }
