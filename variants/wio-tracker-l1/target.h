@@ -15,6 +15,7 @@
     #include <helpers/ui/SH1106Display.h>
   #endif
   #include <helpers/ui/MomentaryButton.h>
+  #include <UITask.h>
 #endif
 #include <helpers/sensors/EnvironmentSensorManager.h>
 
@@ -30,6 +31,7 @@ extern EnvironmentSensorManager sensors;
   extern MomentaryButton joystick_up;
   extern MomentaryButton joystick_down;
   extern MomentaryButton back_btn;
+  extern UITask ui_task;
 #endif
 
 bool radio_init();
