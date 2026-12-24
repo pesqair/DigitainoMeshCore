@@ -252,6 +252,13 @@ public:
   // To check if there is pending work
   bool hasPendingWork() const;
 
+  // Contacts are saved some seconds after they change: call this before a restart or power off
+  void savePendingContacts() {
+    if (dirty_contacts_expiry == 0) return;
+    saveContacts();
+    dirty_contacts_expiry = 0;
+  }
+
 private:
   bool isUIResponse(const ContactInfo &contact, uint32_t tag);
   void writeOKFrame();

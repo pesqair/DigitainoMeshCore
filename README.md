@@ -74,13 +74,19 @@ ENTER on the empty page starts a probe.
 
 Signal data is kept fresh by a priority-based refresh sweep every 60 seconds: the best repeater (bidirectional, strongest signal) is re-pinged first if stale (>60s), then remaining entries are refreshed if stale (>120s) or previously failed. The best repeater goes first in the ping queue so if it fails, the next-best is tried immediately. Ping responses update both TX and RX signal data. New signal entries are suppressed while a ping is in flight to prevent reply routing from creating spurious entries. Signal entries persist across message sends and probes — new data merges into existing entries rather than replacing them. A repeater that is not in the contacts can't be pinged: the TX value from a probe is shown for five minutes. Manual pings from the card show a visible alert with round-trip time or failure status.
 
-### Packets
+### Radio status
 
-Raw packet log showing packet type, first hop, RSSI, SNR, and age. Press ENTER for detail view with full type name, route type, signal info, path chain, and payload size. UP/DOWN to scroll through packets and detail items.
+Frequency, spreading factor, bandwidth, coding rate, TX power and the live noise floor.
 
-### Radio
+ENTER, or any direction of the joystick, opens the actions, with more information below them (RSSI and SNR of the last packet, packets received, damaged and sent, and the time spent receiving and sending, all since the start):
+- **Radio settings**: the Radio group of the settings. CANCEL returns here
+- **Packet log**: the page below
 
-Displays current radio configuration: frequency, spreading factor, bandwidth, coding rate, TX power, and noise floor.
+### Packet log
+
+The last 32 packets that were heard, newest first: type, who it was heard from (`D` from the sender itself, `--` not known), RSSI/SNR and age. The list is live while the first row is selected. Moved down, the selection stays on its packet while others arrive; back on the first row the list is live again. ENTER opens the packet: type, route, RSSI, SNR, who it was heard from, path, payload size and age.
+
+Only a flood packet tells which repeater it was heard from. The path of a directly routed packet lists the hops that are still ahead of it (`none left` after the last one). For the same reason only flood packets count for the repeaters in Signals.
 
 ### Nearby scan
 
@@ -107,7 +113,7 @@ A compass, with an arrow in the direction we are moving (above 2 mph), next to s
 
 ENTER, or any direction of the joystick, opens the actions:
 - **Turn GPS on**, if it is off. After `set ui.gps_action once`, the same GPS actions as on the GPS page
-- **Keep screen on**: while this page is open. Off again after leaving it for anything but GPS details or the quick actions.
+- **Keep screen on** (On/Off): while this page is open. Off again after leaving it for anything but GPS details or the quick actions.
 - **Clear waypoint**
 - **Reset trip**: maximum speed and trip distance (asks first)
 - **GPS details**: the page above
@@ -118,9 +124,26 @@ Live sensor data display (battery voltage, temperature, humidity, pressure, alti
 
 ### Settings
 
-Toggle options: GMT offset (LEFT/RIGHT to adjust -12 to +14, applies to clock and message timestamps), battery voltage display (text instead of icon), signal bars (with repeater ID), speed HUD, beep w/ BLE (play buzzer for incoming messages even when companion app is connected), Auto TX check, motion mode (GPS required), Bluetooth, and GPS.
+A list of groups, and in each of them the settings with their values. ENTER on a setting:
+- switches it **On** or **Off**
+- or opens a list to pick from; the present value is marked `current`. CANCEL leaves it as it is
+- or opens an editor: UP/DOWN change the number (hold to repeat), ENTER saves it, CANCEL discards it
+- or, for what can't be changed here, says where it comes from
 
-**Motion Mode** (requires GPS): Adapts all signal timing constants for mobile use. Four settings cycled with ENTER:
+| Group | Settings |
+|-------|----------|
+| **Display** | Screen off (after 15 s to 5 min, or never), Time zone (in half hours, UTC-12 to UTC+14), and what the status bar shows: Voltage in bar (instead of the battery icon), Signal in bar (with repeater ID), Speed in bar |
+| **Sound** | Mute (the same as in the quick actions), Beep with app (also beep for messages while the companion app is connected) |
+| **Radio** | TX power (-9 to 22 dBm), Automatic pings (measure how well repeaters hear us, and look for them when none is heard), Motion mode, and for information Frequency, Spreading factor, Bandwidth, Coding rate |
+| **GPS** | GPS, Advert position (send ours in our adverts, see below), Period (continuous, or a fix every so often with the GPS asleep in between) |
+| **Bluetooth** | Bluetooth (on again after a restart), Pairing PIN. Not in the USB build |
+| **System** | Name, Version, Built, Battery (voltage), Reboot (asks first) |
+
+**Advert position** Off only keeps the position out of our adverts. It is still sent in telemetry answers to contacts that the app has permitted to see it, in weather requests while the weather follows the GPS, and with "Send location".
+
+"Never" keeps the display on until the battery is empty, and an OLED that always shows the same wears out unevenly.
+
+**Motion mode** (Auto requires GPS): adapts all signal timing constants for mobile use:
 - **Off**: Normal stationary timings
 - **Auto**: Selects tier based on GPS speed with hysteresis — upshifts to bike at 5 mph / drive at 25 mph, downshifts at 3 mph / 20 mph to prevent GPS jitter from toggling tiers
 - **Bike**: Bike tier always active (timings /2)
@@ -141,7 +164,7 @@ Affected timings: sweep interval, best/non-best repeater refresh, prune age, fai
 Top bar of the menu and of most pages other than Home:
 
 - **Left zone**: HH:MM clock, GPS satellite icon (bold filled satellite with count when on, outlined/hollow satellite when off), envelope icon (closed with unread count, or open outline when no unread), speed/compass heading (auto-shown when moving). The GPS and Navigation pages show satellites and speed themselves, so there the bar leaves them out.
-- **Right zone**: vertical battery icon (or voltage text if enabled), mute icon (when buzzer is off), signal indicators (when enabled — fades after 5 minutes of inactivity; shows bar stubs with horizontal dash when no signal data):
+- **Right zone**: vertical battery icon (or voltage text if enabled), mute icon (when muted), signal indicators (when enabled — fades after 5 minutes of inactivity; shows bar stubs with horizontal dash when no signal data):
   - **RX (▼)**: Shows how well you hear nearby repeaters. Builds up a picture over time as packets arrive — the reading smooths out rather than jumping on every packet. Always shows the most recently heard repeater.
   - **TX (▲)**: Shows how well repeaters hear you. The device automatically pings repeaters it hears to measure this. Shows `?` while waiting for a response, red `X` if the ping failed, green bars when successful.
   - **Arrow blink**: The ▼ and ▲ arrows blink green briefly when a packet is received or sent.

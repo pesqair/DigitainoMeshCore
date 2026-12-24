@@ -40,7 +40,7 @@ void renderCard(DisplayDriver& d, const CardState& state, const CardModel& m) {
   for (uint8_t row = 0; row < LIST_ROWS && s.top + row < m.count; row++) {
     uint8_t i = s.top + row;
     if (i < m.actions) {
-      drawListRow(d, row, i == s.sel, m.rows[i], NULL);
+      drawListRow(d, row, i == s.sel, m.rows[i], m.values ? m.values[i] : NULL);
       continue;
     }
     // Information starts at the edge and one pixel lower, which leaves room for the rule

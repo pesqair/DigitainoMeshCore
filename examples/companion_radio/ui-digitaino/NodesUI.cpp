@@ -559,7 +559,7 @@ bool NodesScreen::buildCard(Card& c, ContactInfo& ci) {
 
   for (uint8_t i = 0; i < actions; i++) c.rows[i] = nodeActionLabel(c.actions[i]);
   for (uint8_t i = 0; i < lines; i++) c.rows[actions + i] = c.lines[i];
-  c.model = { c.title, (uint8_t)(actions + lines), actions, c.rows };
+  c.model = { c.title, (uint8_t)(actions + lines), actions, c.rows, NULL };
   return true;
 }
 
