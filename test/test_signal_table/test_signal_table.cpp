@@ -166,6 +166,57 @@ TEST(SignalTable, AnAnswerFromAnotherRepeaterWithTheSameFirstByteIsNotCredited) 
   EXPECT_TRUE(one._signals[0].has_tx);
 }
 
+// Only the path of a flood ends with the node we heard. Every packet counts for the bar.
+TEST(SignalTable, OnlyARepeaterThatWeHeardIsCredited) {
+  const uint8_t path[] = { 0xA1, 0xA2, 0xB1, 0xB2, 0xC1, 0xC2 };
+  const struct { uint8_t route, type, path_len; int credited; uint8_t id_len; } cases[] = {
+    { ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_TXT_MSG, 3, 0xB1, 1 },
+    { ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_ADVERT, 0x40 | 3, 0xC1, 2 },   // three hops of two bytes
+    { ROUTE_TYPE_TRANSPORT_FLOOD, PAYLOAD_TYPE_GRP_TXT, 1, 0xA1, 1 },
+    { ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_ADVERT, 0, -1, 0 },
+    { ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_ADVERT, 0x40, -1, 0 },
+    { ROUTE_TYPE_DIRECT, PAYLOAD_TYPE_TXT_MSG, 3, -1, 0 },          // still ahead of it
+    { ROUTE_TYPE_DIRECT, PAYLOAD_TYPE_ACK, 0, -1, 0 },
+    { ROUTE_TYPE_TRANSPORT_DIRECT, PAYLOAD_TYPE_RESPONSE, 2, -1, 0 },
+    { ROUTE_TYPE_TRANSPORT_DIRECT, PAYLOAD_TYPE_ADVERT, 0, -1, 0 },
+    { ROUTE_TYPE_DIRECT, PAYLOAD_TYPE_TRACE, 2, -1, 0 },            // SNR values
+    { ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_TRACE, 2, -1, 0 } };
+  for (auto& c : cases) {
+    g_mock_millis = 7000;
+    TestUI ui;
+    ui._probe_done = true;
+    ui.onRxPath(c.route, c.type, c.path_len, path, -91, -20);
+    EXPECT_EQ(c.credited < 0 ? V() : V({ c.credited }), ui.ids()) << (int)c.route << " " << (int)c.type;
+    EXPECT_EQ(c.credited < 0 ? V() : V({ c.credited }), ui.queue());   // pinged only if heard
+    EXPECT_EQ(c.credited < 0 ? 0 : c.credited, ui._last_rx_id);
+    EXPECT_EQ(7000u, ui._last_rx_time);
+    EXPECT_EQ(-91, ui._last_rx_rssi);
+    EXPECT_EQ(-20, ui._last_rx_snr_x4);
+    EXPECT_FALSE(ui._probe_done);
+    if (c.credited >= 0) {
+      EXPECT_EQ(c.id_len, ui._signals[0].id_len);
+      EXPECT_EQ(-20, ui._signals[0].rx_snr_x4);
+    }
+  }
+}
+
+// A watched repeater that is only named in direct routes is silent
+TEST(SignalTable, ADirectRouteDoesNotKeepARepeaterAlive) {
+  const uint8_t path[] = { 0xA1, 0xB1 };
+  g_mock_millis = 1000;
+  TestUI ui;
+  ui.onRxPath(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_ADVERT, 2, path, -90, 20);
+  g_mock_millis = 9000;
+  ui.onRxPath(ROUTE_TYPE_DIRECT, PAYLOAD_TYPE_TXT_MSG, 2, path, -60, 40);
+  EXPECT_EQ(1000u, ui._signals[0].last_heard);
+  EXPECT_EQ(1, ui._signals[0].rx_count);
+  EXPECT_EQ(20, ui._signals[0].rx_snr_x4);
+  EXPECT_EQ(1000u, ui._signal_time);
+  EXPECT_EQ(40, ui._last_rx_snr_x4);
+  ui.onRxPath(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_ADVERT, 2, path, -90, 20);
+  EXPECT_EQ(9000u, ui._signals[0].last_heard);
+}
+
 int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

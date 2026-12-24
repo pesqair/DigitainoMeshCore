@@ -342,17 +342,8 @@ void MyMesh::logRxRaw(float snr, float rssi, const uint8_t raw[], int len) {
     if (i + path_bytes > len) return;
     const uint8_t* path = &raw[i];
     uint8_t payload_type = (header >> PH_TYPE_SHIFT) & PH_TYPE_MASK;
-    // Track last-hop hash and signal for status bar display
-    // Use first byte of the last hop's hash = the node we received directly from
-    // NOTE: TRACE packets carry SNR bytes in path[], not repeater hashes, so treat them as direct
-    int16_t rx_rssi = (int16_t)rssi;
-    int8_t rx_snr_x4 = (int8_t)(snr * 4.0f);
-    if (hop_count > 0 && payload_type != PAYLOAD_TYPE_TRACE) {
-      const uint8_t* last_hop = &path[(hop_count - 1) * hash_size];
-      _ui->onRxPacket(last_hop[0], last_hop, hash_size, rx_rssi, rx_snr_x4);
-    } else {
-      _ui->onRxPacket(0, nullptr, 0, rx_rssi, rx_snr_x4);  // direct packet, no relay ID
-    }
+    // Signal of the status bar, and of the repeater we heard this from if the path tells
+    _ui->onRxPath(header & PH_ROUTE_MASK, payload_type, plen, path, (int16_t)rssi, (int8_t)(snr * 4.0f));
     i += path_bytes;
     int payload_len = len - i;
     if (payload_len <= 0) return;

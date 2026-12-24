@@ -12,6 +12,8 @@ struct CardModel {
   // 20 characters fit in an action, 21 in an information line. In the display's
   // character set, so run names through translateUTF8ToBlocks first.
   const char* const* rows;
+  // Right-hand text of each action, NULL or empty: none. NULL: no action has one.
+  const char* const* values;
 };
 
 struct CardState {          // zero it to open a card

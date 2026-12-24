@@ -21,6 +21,8 @@
 
 #include "../DigitainoUI.h"
 #include "MessageLog.h"
+#include "RadioView.h"
+#include "SettingsView.h"
 #if MESHWX_WEATHER
   #include "../MeshWXClient.h"
 #endif
@@ -30,6 +32,8 @@
 class MessagesScreen;
 class NodesScreen;
 class LocationScreen;
+class SettingsScreen;
+class RadioScreen;
 
 // What the status bar leaves to the page below it
 enum StatusBarFlags : uint8_t {
@@ -48,6 +52,7 @@ class UITask : public DigitainoUI {
   GenericVibration vibration;
 #endif
   unsigned long _next_refresh, _auto_off;
+  uint32_t _auto_off_delay = 0;   // that _auto_off was set with
   NodePrefs* _node_prefs;
   char _alert[80];
   unsigned long _alert_expiry;
@@ -67,12 +72,14 @@ class UITask : public DigitainoUI {
   UIScreen* splash;
   UIScreen* dashboard;     // the home page
   UIScreen* menu;          // main menu and quick actions
-  UIScreen* home;          // all other pages (HomeScreen)
+  UIScreen* home;          // Weather (HomeScreen)
   MessagesScreen* messages;
   NodesScreen* nodes = NULL;   // the mesh can call before begin()
 #if ENV_INCLUDE_GPS == 1
   LocationScreen* location = NULL;
 #endif
+  SettingsScreen* settings = NULL;
+  RadioScreen* radio_pages = NULL;
   UIScreen* curr;
   UIScreen* _page_return;  // where Back from a page's top level goes: dashboard or menu
 
@@ -94,6 +101,8 @@ class UITask : public DigitainoUI {
   char repeatDirection();
   void newMsg(uint8_t path_len, const char* from_name, const char* text, int channel_idx, const uint8_t* path, const uint8_t* contact_key);
   bool shouldBeep() const;
+  void applyUiFlags();
+  bool autoOffDue();
 
 public:
 
@@ -115,22 +124,12 @@ public:
   uint32_t _msg_serial = 0;   // of the newest message
 
   // Packet log (circular buffer)
-  struct PacketLogEntry {
-    uint8_t payload_type;
-    uint8_t first_hop;    // first byte of last hop's hash
-    int16_t rssi;
-    int8_t  snr_x4;
-    unsigned long timestamp;  // millis()
-    uint8_t path_len;     // number of hops in path
-    uint8_t path_hash_size; // 1, 2, or 3 bytes per hop hash in path[]
-    uint8_t path[12];     // up to 12 bytes: enough for 12 hops (1B), 6 hops (2B), or 4 hops (3B)
-    uint8_t route_type;   // 2-bit from header (PH_ROUTE_MASK)
-    uint8_t payload_len;  // size of payload in bytes
-  };
   #define PACKET_LOG_SIZE 32
   PacketLogEntry _pkt_log[PACKET_LOG_SIZE];
   int _pkt_log_count = 0;
   int _pkt_log_next = 0;
+  uint32_t _pkt_serial = 0;   // of the newest packet
+  PacketLog packetLog();
   void logPacket(uint8_t payload_type, uint8_t path_len, const uint8_t* path, int16_t rssi, int8_t snr_x4, uint8_t route_type = 0, uint8_t payload_len = 0) override;
 
   void gotoDashboard();
@@ -147,6 +146,10 @@ public:
   void openLocation(uint8_t page, UIScreen* from);   // a LocationPage
   void navigateTo(float lat, float lon, const char* name);
   void postponeAutoPing();
+  void openSettings(UIScreen* from);
+  void openRadio(uint8_t page, UIScreen* from);      // a RadioPage
+  void openRadioSettings();    // from Radio status
+  void backToRadio();
 
   // Messages, and what it needs from the other screens
   void openMessages(UIScreen* from);
@@ -189,11 +192,13 @@ public:
 
   bool startSignalProbe(bool manual = true);   // false: refused
   void sendAdvert();
-  void toggleBuzzer();
+  void toggleMute();           // and says so
+  void setMuted(bool muted);   // this and the next save, but show nothing
+  void setUiFlags(uint8_t flags);   // nothing else writes NodePrefs::ui_flags
   bool hasGPS();
   bool getGPSState();
   void toggleGPS();
-  void setGPS(bool on);        // saved. Also ends or outlives a single fix that is being taken
+  void setGPS(bool on, bool alert = true);        // saved. Also ends or outlives a single fix that is being taken
   bool triggerGPS();
 
 #if MESHWX_WEATHER

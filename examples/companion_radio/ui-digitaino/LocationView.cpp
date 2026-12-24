@@ -245,13 +245,13 @@ uint8_t locationActions(LocationPage page, const LocationModel& m, LocationActio
   return n;
 }
 
-static const char* actionLabel(LocationAction a, const LocationModel& m) {
+static const char* actionLabel(LocationAction a) {
   switch (a) {
     case LOC_ACT_ONE_FIX:        return "Get one fix now";
     case LOC_ACT_GPS_ON:         return "Turn GPS on";
     case LOC_ACT_GPS_OFF:        return "Turn GPS off";
     case LOC_ACT_OPEN_NAV:       return "Navigation";
-    case LOC_ACT_KEEP_ON:        return m.keep_on ? "Keep screen on [ON]" : "Keep screen on [OFF]";
+    case LOC_ACT_KEEP_ON:        return "Keep screen on";
     case LOC_ACT_CLEAR_WAYPOINT: return "Clear waypoint";
     case LOC_ACT_RESET_TRIP:     return "Reset trip";
     case LOC_ACT_OPEN_GPS:       return "GPS details";
@@ -262,13 +262,17 @@ static const char* actionLabel(LocationAction a, const LocationModel& m) {
 struct Sheet {
   LocationAction actions[LOC_ACTIONS_MAX];
   const char* rows[LOC_ACTIONS_MAX];
+  const char* values[LOC_ACTIONS_MAX];
   CardModel card;
 };
 
 static void buildSheet(Sheet& sheet, const LocationState& s, const LocationModel& m) {
   uint8_t n = locationActions(s.page, m, sheet.actions);
-  for (uint8_t i = 0; i < n; i++) sheet.rows[i] = actionLabel(sheet.actions[i], m);
-  sheet.card = { s.page == LOC_GPS ? "GPS" : "Navigation", n, n, sheet.rows };
+  for (uint8_t i = 0; i < n; i++) {
+    sheet.rows[i] = actionLabel(sheet.actions[i]);
+    sheet.values[i] = sheet.actions[i] != LOC_ACT_KEEP_ON ? NULL : m.keep_on ? "On" : "Off";
+  }
+  sheet.card = { s.page == LOC_GPS ? "GPS" : "Navigation", n, n, sheet.rows, sheet.values };
 }
 
 void locationOpen(LocationState& s, LocationPage page) {

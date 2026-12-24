@@ -3,6 +3,7 @@
 #include <helpers/ui/AbstractUITask.h>
 #include <helpers/CompanionNodePrefs.h>
 #include <helpers/ContactInfo.h>
+#include "RxPath.h"
 
 // A clock at or before this (2026-01-01) was never set: boards without an RTC chip start at
 // 2024-05-15 and count up from there until GPS or the phone sets the time.
@@ -402,10 +403,22 @@ public:
     e.last_heard = e.last_tx_time = e.last_ping_time = _signal_time = millis();
   }
 
+  // Every received packet. path_len is the encoded byte: hash size - 1 in the top 2 bits, hops
+  // in the low 6. Only a repeater that we did hear is credited with the signal.
+  void onRxPath(uint8_t route_type, uint8_t payload_type, uint8_t path_len, const uint8_t* path, int16_t rssi, int8_t snr_x4) {
+    uint8_t hops = path_len & 0x3F, hash_size = (path_len >> 6) + 1;
+    if (hops > 0 && pathEndsWithTransmitter(route_type, payload_type)) {
+      const uint8_t* last_hop = &path[(hops - 1) * hash_size];
+      onRxPacket(last_hop[0], last_hop, hash_size, rssi, snr_x4);
+    } else {
+      onRxPacket(0, nullptr, 0, rssi, snr_x4);   // from its sender, or a relay we can't tell
+    }
+  }
+
   virtual void onRxPacket(uint8_t first_path_byte, const uint8_t* hash, uint8_t hash_len, int16_t rssi, int8_t snr_x4) {
     _probe_done = false;
     _last_rx_id = first_path_byte; _last_rx_time = millis(); _last_rx_rssi = rssi; _last_rx_snr_x4 = snr_x4;
-    if (first_path_byte == 0) return;  // direct packet, no repeater
+    if (first_path_byte == 0) return;  // no known repeater
 
     // Find or add repeater in _signals[]
     int idx = -1;

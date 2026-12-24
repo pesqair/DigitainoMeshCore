@@ -222,7 +222,7 @@ struct TestCard {
   CardModel model() {
     rows.clear();
     for (auto& t : text) rows.push_back(t.c_str());
-    return { title.c_str(), (uint8_t)rows.size(), actions, rows.data() };
+    return { title.c_str(), (uint8_t)rows.size(), actions, rows.data(), NULL };
   }
 };
 
@@ -412,7 +412,7 @@ TEST(NodeCards, InfoLines) {
 static CardModel plainCard(uint8_t count, uint8_t actions) {
   static const char* rows[20];
   for (auto& r : rows) r = "Row";
-  return { "Card", count, actions, rows };
+  return { "Card", count, actions, rows, NULL };
 }
 
 TEST(Card, DownGoesThroughActionsThenInformationAndUpTheSameWayBack) {
